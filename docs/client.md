@@ -35,7 +35,10 @@ DSH 客户端是**薄客户端**：
 | `memory_search` | `POST /api/memory/search` | `query`、`type?`、`tags?`、`limit?` | `{ok,results[],mode,note?,total}` |
 | `memory_list` | `POST /api/memory/list` | `type?`、`limit?`、`offset?` | `{ok,total,offset,entries[],counts,overview}` |
 | `memory_forget` | `POST /api/memory/forget` | `uri`、`confirm:true` | `{ok,uri}` |
+| `memory_query` | `POST /api/memory/query` | `question`、`limit?`、`type?` | `{ok,mode,answer,evidence[],note?,model?}` |
 
+- `memory_query` 是**服务器端 agent 召回**：检索证据后由服务端 LLM 综合回答；服务端未启用 agent
+  时返回 `mode:"retrieval"` + 证据 + `note`（不算错误）。参数与后端的 REST 逐字一致。
 - 参数与后端契约**逐字一致**，不在插件里改名、不加工语义；错误消息透传后端的
   `message`，连接失败改写成「记忆服务不可达（<url>），先启动 dsh-memory 服务」。
 - 返回前统一 `compactJson`（去掉 `undefined`），否则宿主按 `value is not lossless JSON` 拒收。
@@ -162,23 +165,82 @@ requestMemory({ config, path, body, method = 'POST', timeoutMs = 15000 })
 必须是**该用户的令牌**：每个用户看到的是自己的 `users/<id>/` 记忆库。令牌不对 → 401，
 工具返回「记忆服务拒绝访问」；管理员令牌只用于后端 `/api/users`，不能读记忆。
 
-## 8.5 工作区配置 `.ag-mem/config.json`
+## 8.5 客户端配置文件（全局 / 工作区）
 
-从会话 cwd 向上找**最近的** `.ag-mem/config.json`（像 `.git`，子目录覆盖上层）。字段：
+DSH 客户端支持两层配置文件，用来覆盖设置页里的服务地址、令牌、记忆库路径与捕获开关；
+插件、独立 CLI、stdio MCP 读同一套文件。
+
+| 层 | 路径 | 作用 | 生效范围 |
+| --- | --- | --- | --- |
+| 全局 | `${XDG_CONFIG_HOME:-~/.config}/sg-mem/config.json` | 本机默认值 | 所有项目 |
+| 工作区 | 会话 cwd 向上的最近 `.ag-mem/config.json` | 项目级覆盖 | 该项目及其子目录 |
+
+### 查找规则
+
+- **全局**：固定读 `~/.config/sg-mem/config.json`（`XDG_CONFIG_HOME` 有值时优先）；不存在就跳过。
+- **工作区**：从会话 cwd 开始逐级向上找 `.ag-mem/config.json`，用**最近的一份**（像 `.git`，子目录覆盖上层）。
+- 两层都没有时，完全按插件设置页运行，不报错。
+- 文件按「路径 + mtime」缓存；保存后下一次工具调用 / 决策 / 捕获自动生效，无需重启宿主。
+
+### 字段（两层同构）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `version` | number | 配置版本，当前 `1`；未知版本按兼容处理 |
+| `server.url` | string | sg-mem 服务地址，覆盖 `memoryServerURL` |
+| `server.token` | string | 访问令牌；多用户模式下必须是**用户令牌**，覆盖 `memoryServerToken` |
+| `memory.path` | string | 记忆库路径，覆盖 `memoryPath`（`decision_ask` 用它决定决策会话 cwd） |
+| `capture.enabled` | boolean | 本范围是否参与对话自动捕获；`false` 时该目录的会话不上报 |
+
+未知字段忽略；值类型不对的字段同样忽略（不会让整份配置失效）。
+
+### 优先级
+
+```
+工作区 .ag-mem/config.json
+  > 全局 ~/.config/sg-mem/config.json
+  > 插件设置页（memoryServerURL / memoryServerToken / memoryPath）
+  > 内置默认（http://127.0.0.1:31799、$DSH_HOME/decision-library）
+```
+
+同一字段只有更高层出现时才覆盖；没写的字段继续向下继承。
+
+### 示例
+
+全局（`~/.config/sg-mem/config.json`）：
 
 ```json
 {
   "version": 1,
-  "server": { "url": "http://127.0.0.1:31799", "token": "" },
-  "memory": { "path": "/data/ai/dsh/decision_library" },
+  "server": { "url": "http://127.0.0.1:31799", "token": "sgm_xxx" },
   "capture": { "enabled": true }
 }
 ```
 
-- 优先级：工作区配置 > 插件设置；`lib/workspace-config.js` 按 path+mtime 缓存。
-- `server.url/token` 覆盖代理目标；`memory.path` 覆盖 `memoryPath`（`decision_ask` 用它）；
-  `capture.enabled:false` 让该工作区不进捕获（仍可手动 `memory_*`）。
-- 同一份文件也被独立 CLI/stdio MCP（仓库 `sg-mem-cli`）读取。
+工作区（`<project>/.ag-mem/config.json`，只覆盖需要改的字段）：
+
+```json
+{
+  "version": 1,
+  "memory": { "path": "/data/ai/dsh/decision_library/users/dongasai-xxxx" },
+  "capture": { "enabled": false }
+}
+```
+
+（令牌用全局的；这个项目单独换记忆库并关闭捕获。）
+
+### 热更新与生效范围
+
+- 插件在每次 `memory_*` 工具调用、`decision_ask`、捕获上报时现读现算，按 path+mtime 缓存；
+  改文件后**下一次调用**即生效。
+- `capture.enabled` 在 `turn/end` 上报前判断，关闭后只影响后续轮次，不影响已捕获内容。
+- 设置页里的字段仍然生效，只是被更高层配置文件覆盖。
+
+### 与多用户的关系
+
+后端开 `multiUser` 后，`server.token` 决定这个范围属于哪个用户：插件发起的记忆读写、
+决策记录、对话捕获都会落到该用户的 `users/<id>/` 记忆库。令牌缺失或无效时，工具返回
+「记忆服务拒绝访问」，不会回退到别的用户。
 
 ## 9. 配置字段（`index.js` Config）
 

@@ -1,7 +1,7 @@
 /**
  * @module @dongasai/dsh-sg-mem-client
  *
- * **Host 半边：6 个记忆工具 + 2 个决策工具 + 对话自动捕获。**
+ * **Host 半边：7 个记忆工具 + 2 个决策工具 + 对话自动捕获。**
  *
  * 形态（一句话）：记忆的读写全部代理给独立服务 `sg-mem`（`lib/proxy.js`）；
  * 决策 = 宿主 Agent 调 `decision_ask` → 插件在记忆库目录里开/复用一条普通会话 →
@@ -120,7 +120,7 @@ export function apply(ctx, config) {
 
   const visible = makeVisibilityPredicates(config)
 
-  // 6 个记忆工具：全部会话可见（决策会话也要检索记忆）。
+  // 7 个记忆工具：全部会话可见（决策会话也要检索记忆）。
   for (const tool of createMemoryTools({ config, proxy })) {
     ctx.effect(() => ctx.tools.register(tool), `decision: tool ${tool.name}`)
   }

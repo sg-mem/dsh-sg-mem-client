@@ -1,6 +1,6 @@
 # dsh-sg-mem-client · DSH 客户端
 
-**简单记忆（sg-mem）的 DSH 客户端**：薄客户端，注册 6 个记忆工具（代理 sg-mem 服务的
+**简单记忆（sg-mem）的 DSH 客户端**：薄客户端，注册 7 个记忆工具（代理 sg-mem 服务的
 REST）+ 2 个 dsh 特色工具（`decision_ask` / `decision_answer`，把问题交给一条真正的
 dsh 会话，先查记忆再分析）。另有对话自动捕获上报、设置页。
 

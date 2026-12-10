@@ -115,9 +115,9 @@ for (let attempt = 0; attempt < 100; attempt += 1) {
 
 const askEntry = registrations.find((item) => item.definition.name === 'decision_ask')
 const answerEntry = registrations.find((item) => item.definition.name === 'decision_answer')
-check(registrations.length === 8, '1a 共注册 8 个工具（6 记忆 + 2 决策）', `实际 ${registrations.length}`)
+check(registrations.length === 9, '1a 共注册 9 个工具（7 记忆 + 2 决策）', `实际 ${registrations.length}`)
 const memoryTools = registrations.filter((item) => item.definition.name.startsWith('memory_')).map((item) => item.definition.name)
-check(memoryTools.length === 6, '1a2 注册了 6 个记忆工具', memoryTools.join(','))
+check(memoryTools.length === 7, '1a2 注册了 7 个记忆工具', memoryTools.join(','))
 check(registrations.filter((item) => item.definition.name.startsWith('memory_')).every((item) => item.options?.when === undefined), '1a3 记忆工具没有 when（全可见）')
 check(typeof captureHandler === 'function', '1a4 注册了对话捕获处理器')
 check(askEntry !== undefined, '1b 注册了 decision_ask')

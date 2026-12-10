@@ -33,7 +33,7 @@ node probe/probe-core.mjs      # 路径/骨架/状态/记录/校验/配对/可�
 node probe/probe-client.mjs    # 浏览器半边
 node probe/probe-apply.mjs     # 装配（8 工具 + when + 启动补骨架）
 node probe/probe-session.mjs   # agentOptions 回归
-node probe/probe-proxy.mjs     # 6 个工具代理 + 决策落盘
+node probe/probe-proxy.mjs     # 7 个工具代理 + 决策落盘
 node probe/probe-capture.mjs   # 自动捕获：事件缓冲/消息提取/上报/跳过规则
 node probe/probe-toolname.mjs  # 历史保留
 ```

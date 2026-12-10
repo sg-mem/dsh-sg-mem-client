@@ -1,5 +1,5 @@
 /**
- * 探针：`lib/memory-tools.js`（6 个记忆工具代理）+ `decision_answer` 的服务/兜底两条路径。
+ * 探针：`lib/memory-tools.js`（7 个记忆工具代理）+ `decision_answer` 的服务/兜底两条路径。
  *
  * 用真实 node:http 桩服务，验证：
  *   1. 每个工具打到正确的 REST 路径与入参；
@@ -73,14 +73,15 @@ const config = fakeConfig(`http://127.0.0.1:${port}`)
 const proxy = createProxy({ config })
 const tools = createMemoryTools({ config, proxy })
 
-// #region 1. 6 个工具路径
+// #region 1. 7 个工具路径
 const calls = [
   ['memory_write', { type: 'note', title: '标题', content: '正文' }, '/api/memory/write'],
   ['memory_read', { uri: 'memories/notes/x.md' }, '/api/memory/read'],
   ['memory_edit', { uri: 'memories/notes/x.md', old: 'a', new: 'b' }, '/api/memory/edit'],
   ['memory_search', { query: '关键词' }, '/api/memory/search'],
   ['memory_list', { limit: 5 }, '/api/memory/list'],
-  ['memory_forget', { uri: 'memories/notes/x.md', confirm: true }, '/api/memory/forget']
+  ['memory_forget', { uri: 'memories/notes/x.md', confirm: true }, '/api/memory/forget'],
+  ['memory_query', { question: '以前怎么定的' }, '/api/memory/query']
 ]
 for (const [name, args, path] of calls) {
   const tool = tools.find((item) => item.name === name)

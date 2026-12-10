@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { registerCapture } from '../lib/capture.js'
 import { createMemoryTools } from '../lib/memory-tools.js'
 import { createProxy } from '../lib/proxy.js'
-import { clearWorkspaceConfigCache, findWorkspaceConfig, loadWorkspaceConfig, normalizeWorkspaceConfig } from '../lib/workspace-config.js'
+import { clearWorkspaceConfigCache, findWorkspaceConfig, loadClientConfig, loadWorkspaceConfig, normalizeWorkspaceConfig } from '../lib/workspace-config.js'
 
 let passed = 0
 const failures = []
@@ -82,6 +82,27 @@ handler({ id: 's2', header: { cwd: nested } }, { type: 'turn/start', data: { tur
 handler({ id: 's2', header: { cwd: nested } }, { type: 'user/message', data: { source: { kind: 'user' }, content: 'x' }, time: Date.now() + 1 })
 handler({ id: 's2', header: { cwd: nested } }, { type: 'turn/end', data: { turn: 1 }, time: Date.now() + 1 })
 await new Promise((resolve) => setTimeout(resolve, 30))
+
+// #region 4. 全局配置 + 工作区覆盖
+{
+  const originalHome = process.env.HOME
+  const home = join(work, 'home')
+  await mkdir(join(home, '.config', 'sg-mem'), { recursive: true })
+  await writeFile(join(home, '.config', 'sg-mem', 'config.json'),
+    JSON.stringify({ version: 1, server: { url: 'http://127.0.0.1:31791', token: 'global-token' } }), 'utf8')
+  process.env.HOME = home
+  const bare = join(work, 'bare-project')
+  await mkdir(bare, { recursive: true })
+  clearWorkspaceConfigCache()
+  const globalOnly = loadClientConfig(bare)
+  check(globalOnly.config.serverURL === 'http://127.0.0.1:31791' && globalOnly.config.serverToken === 'global-token', '4a 无工作区配置时用全局配置', JSON.stringify(globalOnly.config))
+  check(globalOnly.sources.some((item) => item.startsWith('global:')), '4b 记录来源 global')
+  const merged = loadClientConfig(nested)
+  check(merged.config.serverURL === `http://127.0.0.1:${port}`, '4c 工作区覆盖全局 url', merged.config.serverURL)
+  check(merged.sources.some((item) => item.startsWith('workspace:')), '4d 记录来源 workspace')
+  process.env.HOME = originalHome
+}
+// #endregion
 
 server.close()
 await rm(work, { recursive: true, force: true })
