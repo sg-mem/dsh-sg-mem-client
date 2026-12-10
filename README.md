@@ -35,6 +35,15 @@ dsh 会话，先查记忆再分析）。另有对话自动捕获上报、设置�
 - 会话过期（小时）、默认等待（秒）
 - 测试连接
 
+## 工作区配置
+
+项目里放一份 `.ag-mem/config.json`（向上查找，最近一份生效），插件/CLI/stdio MCP 共用：
+
+```json
+{"version":1,"server":{"url":"http://127.0.0.1:31799","token":""},
+ "memory":{"path":"/data/ai/dsh/decision_library"},"capture":{"enabled":true}}
+```
+
 ## 自动捕获
 
 插件订阅 `session/event`，在 `turn/end` 把本轮 user/assistant 消息脱敏后上报
@@ -51,6 +60,8 @@ node probe/probe-session.mjs
 node probe/probe-proxy.mjs
 node probe/probe-toolname.mjs
 ```
+
+CLI/stdio MCP 在独立仓库 `/data/ai/dsh/sg-mem-cli`（读同一份 `.ag-mem/config.json`）。
 
 文档：[docs/client.md](docs/client.md)。
 

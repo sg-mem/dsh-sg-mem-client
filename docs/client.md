@@ -156,6 +156,24 @@ requestMemory({ config, path, body, method = 'POST', timeoutMs = 15000 })
 保存走 `ctx.configForms.get('decision').set(字段, 值)` → `settings.mutate`；字段全是
 `.volatile()`，保存即生效，不用重启 dsh。
 
+## 8.5 工作区配置 `.ag-mem/config.json`
+
+从会话 cwd 向上找**最近的** `.ag-mem/config.json`（像 `.git`，子目录覆盖上层）。字段：
+
+```json
+{
+  "version": 1,
+  "server": { "url": "http://127.0.0.1:31799", "token": "" },
+  "memory": { "path": "/data/ai/dsh/decision_library" },
+  "capture": { "enabled": true }
+}
+```
+
+- 优先级：工作区配置 > 插件设置；`lib/workspace-config.js` 按 path+mtime 缓存。
+- `server.url/token` 覆盖代理目标；`memory.path` 覆盖 `memoryPath`（`decision_ask` 用它）；
+  `capture.enabled:false` 让该工作区不进捕获（仍可手动 `memory_*`）。
+- 同一份文件也被独立 CLI/stdio MCP（仓库 `sg-mem-cli`）读取。
+
 ## 9. 配置字段（`index.js` Config）
 
 | 字段 | 默认 | volatile |
