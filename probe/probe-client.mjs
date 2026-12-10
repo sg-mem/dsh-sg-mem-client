@@ -127,7 +127,7 @@ check(typeof client.apply === 'function', '1d apply 是函数')
 // #region 假 ctx
 const registrations = []
 const dictionaries = {}
-let formValue = { libraryPath: '/data/ai/dsh/decision_library', sessionTtlHours: 12, defaultTimeoutSeconds: 600 }
+let formValue = { memoryPath: '/data/ai/dsh/decision_library', libraryPath: '/data/ai/dsh/decision_library', memoryServerURL: 'http://127.0.0.1:31799', memoryServerToken: '', sessionTtlHours: 12, defaultTimeoutSeconds: 600 }
 let formStatus = 'ready'
 let formWritable = true
 const setCalls = []
@@ -178,7 +178,7 @@ const iconEntry = registrations.find((item) => item.options.name === 'settings.s
 check(sectionEntry !== undefined, '2b 注册了 settings.section 一页')
 check(sectionEntry?.options.id === 'decision-library', '2c 页 id 是 decision-library')
 check(sectionEntry?.options.order === 50, '2d 页 order 是 50')
-check(sectionEntry?.options.label?.() === '决策库', '2e 页标签走 locale（决策库）', String(sectionEntry?.options.label?.()))
+check(sectionEntry?.options.label?.() === '简单记忆', '2e 页标签走 locale（简单记忆）', String(sectionEntry?.options.label?.()))
 check(iconEntry !== undefined && iconEntry.options.id === 'decision-library', '2f 注册了同 id 的导航图标')
 check(dictionaries.decision?.zh !== undefined && dictionaries.decision?.en !== undefined, '2g 中英文字典都注册了')
 check(registrations.length === 2, '2h 只注册这两个槽位', String(registrations.length))
@@ -188,14 +188,16 @@ react.reset()
 const t = (key) => dictionaries.decision.zh[key] ?? key
 let tree = render(sectionEntry.component, { t })
 const inputs = findAll(tree, (node) => node.type === 'input')
-check(inputs.length === 3, '3a 三个输入框（路径/过期/等待）', String(inputs.length))
+check(inputs.length === 5, '3a 五个输入框（路径/服务地址/令牌/过期/等待）', String(inputs.length))
 check(inputs[0].props.value === '/data/ai/dsh/decision_library', '3b 路径输入框初值来自快照', String(inputs[0].props.value))
-check(inputs[1].props.value === '12', '3c 过期小时初值来自快照', String(inputs[1].props.value))
-check(inputs[2].props.value === '600', '3d 等待秒数初值来自快照', String(inputs[2].props.value))
+check(inputs[1].props.value === 'http://127.0.0.1:31799', '3c 服务地址初值来自快照', String(inputs[1].props.value))
+check(inputs[2].props.value === '', '3d 令牌初值为空', String(inputs[2].props.value))
+check(inputs[3].props.value === '12', '3e 过期小时初值来自快照', String(inputs[3].props.value))
+check(inputs[4].props.value === '600', '3f 等待秒数初值来自快照', String(inputs[4].props.value))
 const buttons = findAll(tree, (node) => node.type === 'button')
-check(buttons.length === 4, '3e 四个按钮（选择目录 + 三个保存）', String(buttons.length))
-check(textOf(tree).includes('决策库路径') && textOf(tree).includes('会话过期（小时）') && textOf(tree).includes('默认等待（秒）'), '3f 三行标签都在')
-check(findAll(tree, (node) => node.type === 'h2').some((node) => textOf(node) === '决策库'), '3g 页标题是决策库')
+check(buttons.length === 7, '3g 七个按钮（选目录 + 五个保存 + 测试连接）', String(buttons.length))
+check(textOf(tree).includes('记忆库路径') && textOf(tree).includes('服务地址') && textOf(tree).includes('会话过期（小时）') && textOf(tree).includes('默认等待（秒）'), '3h 行标签都在')
+check(findAll(tree, (node) => node.type === 'h2').some((node) => textOf(node) === '简单记忆'), '3i 页标题是简单记忆')
 // #endregion
 
 // #region 交互：选目录 → 保存路径
@@ -205,23 +207,21 @@ tree = render(sectionEntry.component, { t })
 check(findAll(tree, (node) => node.type === 'input')[0].props.value === '/data/ai/dsh/决策库新路径', '4a 选目录后路径输入框更新')
 const pathSave = findAll(tree, (node) => node.type === 'button').filter((node) => textOf(node) === '保存')[0]
 await pathSave.props.onClick()
-check(setCalls.some(([field, value]) => field === 'libraryPath' && value === '/data/ai/dsh/决策库新路径'), '4b 保存走 configForm.set(libraryPath)', JSON.stringify(setCalls))
+check(setCalls.some(([field, value]) => field === 'memoryPath' && value === '/data/ai/dsh/决策库新路径'), '4b 保存走 configForm.set(memoryPath)', JSON.stringify(setCalls))
 tree = render(sectionEntry.component, { t })
 check(textOf(tree).includes('已保存，立即生效。'), '4c 保存成功有回执')
 // #endregion
 
 // #region 交互：过期与等待
-const numberInputs = findAll(tree, (node) => node.type === 'input').slice(1)
-numberInputs[0].props.onChange({ currentTarget: { value: '6' } })
+findAll(tree, (node) => node.type === 'input')[3].props.onChange({ currentTarget: { value: '6' } })
 tree = render(sectionEntry.component, { t })
-const ttlSave = findAll(tree, (node) => node.type === 'button').filter((node) => textOf(node) === '保存')[1]
+const ttlSave = findAll(tree, (node) => node.type === 'button').filter((node) => textOf(node) === '保存')[3]
 await ttlSave.props.onClick()
 check(setCalls.some(([field, value]) => field === 'sessionTtlHours' && value === 6), '5a 保存会话过期（数字转换）', JSON.stringify(setCalls))
 tree = render(sectionEntry.component, { t })
-const timeoutInput = findAll(tree, (node) => node.type === 'input')[2]
-timeoutInput.props.onChange({ currentTarget: { value: '-1' } })
+findAll(tree, (node) => node.type === 'input')[4].props.onChange({ currentTarget: { value: '-1' } })
 tree = render(sectionEntry.component, { t })
-const timeoutSave = findAll(tree, (node) => node.type === 'button').filter((node) => textOf(node) === '保存')[2]
+const timeoutSave = findAll(tree, (node) => node.type === 'button').filter((node) => textOf(node) === '保存')[4]
 await timeoutSave.props.onClick()
 check(setCalls.some(([field, value]) => field === 'defaultTimeoutSeconds' && value === -1), '5b 保存等待秒数（-1 不限）')
 // #endregion
@@ -259,7 +259,7 @@ check(textOf(tree).includes('选择目录失败：用户取消了'), '6g 选目�
 react.reset()
 const icon = render(iconEntry.component, { size: 18 })
 check(icon.type === 'svg' && icon.props.width === 18 && icon.props.height === 18, '7a 图标按 size 渲染 svg')
-check(findAll(icon, (node) => node.type === 'circle').length === 2, '7b 图标两个圆点（选中/否决）')
+check(findAll(icon, (node) => node.type === 'circle').length === 3, '7b 图标三个节点（记忆网络）')
 // #endregion
 
 console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`)

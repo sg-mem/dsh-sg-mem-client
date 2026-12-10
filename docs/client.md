@@ -1,10 +1,13 @@
-# DSH 客户端：工具与客户端实现（v0.2）
+# sg-mem DSH 客户端：工具与客户端实现（v0.2）
 
 > 本文只讲 **DSH 侧**（本仓库根：`index.js` / `client.js` / `lib/`）：注册哪些工具、每个
 > 工具怎么工作、可见性怎么判、决策会话怎么管、设置页有哪些字段、探针怎么验。
 > 后端（存储 / 检索 / 向量 / 蒸馏 / MCP / GUI）见 [`docs/design.md`](design.md)。
 
 ## 0. 定位
+
+本仓库只做 **DSH 客户端**；记忆服务（Python，唯一写入者）在仓库 `sg-mem`。
+
 
 DSH 客户端是**薄客户端**：
 
@@ -161,10 +164,17 @@ requestMemory({ config, path, body, method = 'POST', timeoutMs = 15000 })
 | `memoryPath` | `''` | ✓ |
 | `memoryServerURL` | `http://127.0.0.1:31799` | ✓ |
 | `memoryServerToken` | `''` | ✓ |
+| `captureEnabled` | `true` | ✓（自动捕获开关；改后需重启宿主让订阅生效） |
 | `sessionTtlHours` | 12 | ✓ |
 | `defaultTimeoutSeconds` | 600 | ✓ |
 | `maxPending` | 8 | ✓ |
 | `maxQuestionBytes` | 32768 | ✓ |
+
+## 9.5 对话自动捕获
+
+`lib/capture.js` 订阅 `session/event`，`turn/end` 聚合本轮真实 user/assistant 文本，
+`POST /api/capture` 给服务端（脱敏后落 `captures/*.jsonl`）。冷启动保护、跳过记忆库会话、
+失败只 warn。详见后端 `docs/capture.md`。
 
 ## 10. 探针与验证
 

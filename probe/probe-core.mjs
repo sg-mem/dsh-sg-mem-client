@@ -17,9 +17,9 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { expandLibraryPath, normalizeDir, resolveLibraryPath, sameDirectory } from '../lib/config.js'
-import { ensureLibrary, INDEX_MD, recordPathOf, statePathOf } from '../lib/library.js'
+import { ensureLibrary, recordPathOf, statePathOf } from '../lib/library.js'
 import { createPendingTable } from '../lib/pending.js'
-import { appendIndex, decisionIdOf, renderIndexLine, renderRecord, writeRecord } from '../lib/records.js'
+import { decisionIdOf, writeRecord } from '../lib/records.js'
 import { createStateStore, emptyState, readState } from '../lib/state.js'
 import { createTools, normalizeQuestion, pickEntry, validateAnswer } from '../lib/tools.js'
 import { buildAskPrompt } from '../lib/prompt.js'
@@ -62,7 +62,10 @@ function checkThrows(fn, name, contains) {
 /** 造一个假 volatile 配置。 */
 function fakeConfig(overrides = {}) {
   const values = {
+    memoryPath: '',
     libraryPath: '$DSH_HOME/decision-library',
+    memoryServerURL: 'http://127.0.0.1:31799',
+    captureEnabled: true,
     sessionTtlHours: 12,
     defaultTimeoutSeconds: 600,
     maxPending: 8,
@@ -70,7 +73,10 @@ function fakeConfig(overrides = {}) {
     ...overrides
   }
   return {
+    memoryPath: { get: () => values.memoryPath },
     libraryPath: { get: () => values.libraryPath },
+    memoryServerURL: { get: () => values.memoryServerURL },
+    captureEnabled: { get: () => values.captureEnabled },
     sessionTtlHours: { get: () => values.sessionTtlHours },
     defaultTimeoutSeconds: { get: () => values.defaultTimeoutSeconds },
     maxPending: { get: () => values.maxPending },
@@ -104,14 +110,11 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
   const dir = join(work, 'lib-b')
   const first = await ensureLibrary(dir)
   check(first.created.includes('AGENTS.md'), '2a 首次创建 AGENTS.md', JSON.stringify(first.created))
-  check(first.created.includes('INDEX.md'), '2b 首次创建 INDEX.md')
   const agents = await readFile(join(dir, 'AGENTS.md'), 'utf8')
   check(agents.includes('decision_answer'), '2c AGENTS.md 提到 decision_answer')
-  const index = await readFile(join(dir, 'INDEX.md'), 'utf8')
-  check(index.includes('<!-- entries -->'), '2d INDEX.md 带插入标记')
   const second = await ensureLibrary(dir)
   check(second.created.length === 0, '2e 重复 ensure 不重写已有文件', JSON.stringify(second.created))
-  check(recordPathOf(dir, 'x') === join(dir, 'decisions', 'x.md'), '2f 记录路径')
+  check(recordPathOf(dir, 'x') === join(dir, 'decisions', 'x.md'), '2f 记录路径（兜底写盘用）')
   check(statePathOf(dir) === join(dir, '.state', 'state.json'), '2g 状态路径')
 }
 // #endregion
@@ -163,7 +166,7 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
   check(written.ok === true, '4c 决策记录写入', written.message)
   const text = await readFile(written.path, 'utf8')
   check(text.startsWith('---\nid: 2026-11-25-session-lifecycle'), '4d front-matter 开头')
-  check(text.includes('## 推理') && text.includes('## 被否决的选项'), '4e 正文章节存在')
+  check(text.includes('## 理由') && text.includes('## 被否选项'), '4e 正文章节存在')
   check(text.includes('复用单会话'), '4f 结论出现在正文')
   check(
     /options: \["复用单会话", "每次新建"\]/.test(text),
@@ -172,18 +175,8 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
   )
   const rewritten = await writeRecord(dir, { ...record, rationale: '覆盖后的理由' })
   check(rewritten.ok === true && rewritten.existed === true, '4f2 同一 id 覆盖时 existed=true', JSON.stringify(rewritten))
-  const line = renderIndexLine(record)
-  check(line.includes('[决策会话该复用还是每次新建？](decisions/2026-11-25-session-lifecycle.md)'), '4g INDEX 行带相对链接', line)
-  check(line.includes('置信度 0.72'), '4h INDEX 行带置信度')
-  const appended = await appendIndex(dir, line)
-  check(appended.ok === true, '4i INDEX 插入成功', appended.message)
-  const second = await appendIndex(dir, renderIndexLine({ ...record, id: 'newer', question: '新问题', answer: { selected: ['x'] } }))
-  check(second.ok === true, '4j INDEX 第二次插入')
-  const indexText = await readFile(join(dir, 'INDEX.md'), 'utf8')
-  const newerAt = indexText.indexOf('新问题')
-  const olderAt = indexText.indexOf('决策会话该复用还是每次新建？')
-  check(newerAt !== -1 && olderAt !== -1 && newerAt < olderAt, '4k 新条目插在旧条目之前（倒序）', `newer=${newerAt} older=${olderAt}`)
-  check(indexText.startsWith(INDEX_MD.split('\n')[0]), '4l INDEX 头部保留')
+  check(text.includes('title:'), '4g 兜底记录带 title front-matter')
+  check(!text.includes('[object Object]'), '4h 兜底记录没有对象字符串化')
 }
 // #endregion
 
@@ -218,6 +211,7 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
   const tools = createTools({
     config: fakeConfig(),
     pending: createPendingTable(),
+    proxy: { request: async () => ({ ok: true }) },
     sessions: { acquire: async () => ({ ok: false, message: 'probe' }) }
   })
   check(typeof tools.ask.execute === 'function' && tools.ask.name === 'decision_ask', '5a 提问工具定义')
@@ -231,7 +225,7 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
 
 // #region 6. 可见性谓词
 {
-  const config = fakeConfig({ libraryPath: '/srv/decision-library' })
+  const config = fakeConfig({ memoryPath: '/srv/decision-library', libraryPath: '/srv/decision-library' })
   const visible = makeVisibilityPredicates(config)
   const inside = { agent: { session: { header: { cwd: '/srv/decision-library' } } } }
   const outside = { agent: { session: { header: { cwd: '/data/ai/dsh' } } } }

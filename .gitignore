@@ -7,4 +7,5 @@ node_modules/
 # 私密文档
 *.s.md
 *.local.md
-AiWork/
+AiWork/node_modules/
+*.log

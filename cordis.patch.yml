@@ -10,6 +10,8 @@
     - id: decision
       name: '@dongasai/dsh-sg-mem-client'
       config:
-        # 本机部署选择：放在宿主工作区 /data/ai/dsh 内部，宿主 bash 可直接读写。
+        # 本机部署选择：沿用既有记忆库目录（可随时在设置页改）。
         # 未配置时 Config 缺省为 $DSH_HOME/decision-library。
-        libraryPath: /data/ai/dsh/decision_library
+        memoryPath: /data/ai/dsh/decision_library
+        memoryServerURL: http://127.0.0.1:31799
+        captureEnabled: true

@@ -36,7 +36,17 @@ function check(condition, name, detail) {
 
 /** volatile 配置假件。 */
 function fakeConfig(libraryPath) {
-  const values = { libraryPath, sessionTtlHours: 12, defaultTimeoutSeconds: 600, maxPending: 8, maxQuestionBytes: 32768 }
+  const values = {
+    memoryPath: libraryPath,
+    libraryPath,
+    memoryServerURL: 'http://127.0.0.1:31799',
+    memoryServerToken: '',
+    captureEnabled: true,
+    sessionTtlHours: 12,
+    defaultTimeoutSeconds: 600,
+    maxPending: 8,
+    maxQuestionBytes: 32768
+  }
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }]))
 }
 
@@ -48,8 +58,13 @@ const effects = []
 let configureCalls = 0
 const disposers = []
 
+let captureHandler = null
 const ctx = {
   fiber: { marker: 'root' },
+  on(_event, handler) {
+    captureHandler = handler
+    return () => {}
+  },
   effect(fn, label) {
     const result = typeof fn === 'function' ? fn() : undefined
     effects.push(label)
@@ -100,10 +115,15 @@ for (let attempt = 0; attempt < 100; attempt += 1) {
 
 const askEntry = registrations.find((item) => item.definition.name === 'decision_ask')
 const answerEntry = registrations.find((item) => item.definition.name === 'decision_answer')
-check(askEntry !== undefined, '1a 注册了 decision_ask')
-check(answerEntry !== undefined, '1b 注册了 decision_answer')
-check(typeof askEntry?.options?.when === 'function', '1c 提问带 when')
-check(typeof answerEntry?.options?.when === 'function', '1d 回答带 when')
+check(registrations.length === 8, '1a 共注册 8 个工具（6 记忆 + 2 决策）', `实际 ${registrations.length}`)
+const memoryTools = registrations.filter((item) => item.definition.name.startsWith('memory_')).map((item) => item.definition.name)
+check(memoryTools.length === 6, '1a2 注册了 6 个记忆工具', memoryTools.join(','))
+check(registrations.filter((item) => item.definition.name.startsWith('memory_')).every((item) => item.options?.when === undefined), '1a3 记忆工具没有 when（全可见）')
+check(typeof captureHandler === 'function', '1a4 注册了对话捕获处理器')
+check(askEntry !== undefined, '1b 注册了 decision_ask')
+check(answerEntry !== undefined, '1c 注册了 decision_answer')
+check(typeof askEntry?.options?.when === 'function', '1d 提问带 when')
+check(typeof answerEntry?.options?.when === 'function', '1e 回答带 when')
 
 const inside = { agent: { session: { header: { cwd: library } } } }
 const outside = { agent: { session: { header: { cwd: work } } } }
@@ -115,6 +135,7 @@ check(askEntry.options.when({}) === true, '2e 没有 agent 时 when 不抛（按
 
 check(configureCalls === 1, '3a 关掉自动表单（settings.configure 调用 1 次）', String(configureCalls))
 check(effects.some((label) => typeof label === 'string' && label.includes('decision_ask')), '3b 提问注册挂在自己的 effect 上')
+check(effects.some((label) => typeof label === 'string' && label.includes('capture')), '3d 捕获挂在 effect 上')
 check(effects.some((label) => typeof label === 'string' && label.includes('decision_answer')), '3c 回答注册挂在自己的 effect 上')
 
 const agentsMd = await readFile(join(library, 'AGENTS.md'), 'utf8')
