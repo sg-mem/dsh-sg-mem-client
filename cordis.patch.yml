@@ -1,0 +1,15 @@
+# 简单记忆（@dongasai/dsh-sg-mem-client）
+#
+# 宿主层一行插件：注册两个全局工具
+#   - decision_ask    宿主任何会话可用；调用方 cwd 落在决策库时不可见（递归护栏）
+#   - decision_answer 仅调用方 cwd 落在决策库时可见
+# 并在决策库目录里开/复用普通会话，浏览器半边是「设置 → 决策库」一页。
+#
+# 行 id 必须是 `decision`：浏览器侧 configForms.get(ns) 的 ns 逐字等于这个 id。
+- insert:
+    - id: decision
+      name: '@dongasai/dsh-sg-mem-client'
+      config:
+        # 本机部署选择：放在宿主工作区 /data/ai/dsh 内部，宿主 bash 可直接读写。
+        # 未配置时 Config 缺省为 $DSH_HOME/decision-library。
+        libraryPath: /data/ai/dsh/decision_library

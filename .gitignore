@@ -1,0 +1,10 @@
+node_modules/
+.probe/
+.gh-config/
+.dl/
+.bin/
+.dsh/
+# 私密文档
+*.s.md
+*.local.md
+AiWork/

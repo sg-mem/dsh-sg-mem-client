@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Decision library",
+    "description": "Hands a question to a decision agent in a decision-library workspace and returns its conclusion (decided / need_info / pending). The decision session is an ordinary session you can open, read, and interrupt."
+  }
+}
