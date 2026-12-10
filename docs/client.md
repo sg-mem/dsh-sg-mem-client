@@ -156,6 +156,12 @@ requestMemory({ config, path, body, method = 'POST', timeoutMs = 15000 })
 保存走 `ctx.configForms.get('decision').set(字段, 值)` → `settings.mutate`；字段全是
 `.volatile()`，保存即生效，不用重启 dsh。
 
+## 8.4 多用户与令牌
+
+后端开了 `multiUser` 后，`server.token`（工作区配置）或 `memoryServerToken`（插件设置）
+必须是**该用户的令牌**：每个用户看到的是自己的 `users/<id>/` 记忆库。令牌不对 → 401，
+工具返回「记忆服务拒绝访问」；管理员令牌只用于后端 `/api/users`，不能读记忆。
+
 ## 8.5 工作区配置 `.ag-mem/config.json`
 
 从会话 cwd 向上找**最近的** `.ag-mem/config.json`（像 `.git`，子目录覆盖上层）。字段：
