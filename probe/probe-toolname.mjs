@@ -15,7 +15,7 @@ const prompt = new SystemPrompt(ctx, {})
 const tools = new ToolsService(ctx, {})
 
 const results = []
-for (const name of ['提问', '回答', 'decision_ask']) {
+for (const name of ['提问', '回答', 'dsh_decision_ask']) {
   try {
     const def = defineTool({
       name,

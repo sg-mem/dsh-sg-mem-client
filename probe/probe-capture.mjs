@@ -4,13 +4,17 @@
  * 覆盖：
  *   1. turn/start→user/message→assistant/message→turn/end 提取为一轮两条；
  *   2. 插件注入的 user 消息（source.kind != user）被跳过；
- *   3. 记忆库目录里的会话不捕获（决策会话由 decision_answer 记录）；
+ *   3. 记忆库目录里的会话不捕获（决策会话由 dsh_decision_answer 记录）；
  *   4. 冷启动前的事件（更早时间）不捕获；
  *   5. 上报失败只 warn、不抛。
  *
  * 跑法：node probe/probe-capture.mjs
  */
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { registerCapture } from '../lib/capture.js'
+import { rememberLibraryDir } from '../lib/library-dir.js'
 
 let passed = 0
 const failures = []
@@ -33,7 +37,7 @@ const proxy = {
   }
 }
 
-const values = { memoryPath: '/tmp/mem-lib', captureEnabled: true }
+const values = { captureEnabled: true }
 const config = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }]))
 
 let handler = null
@@ -45,6 +49,7 @@ const ctx = {
   }
 }
 
+await rememberLibraryDir('/tmp/mem-lib', 'health', { DSH_HOME: join(tmpdir(), 'sg-mem-capture-home') })
 registerCapture({ ctx, config, proxy, clock: () => base })
 check(typeof handler === 'function', '0b 注册了处理器')
 

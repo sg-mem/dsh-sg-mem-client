@@ -8,13 +8,13 @@
 1. **行 id 不能改**：`cordis.patch.yml` 必须是 `id: decision`；浏览器侧
    `configForms.get('decision')` 逐字依赖它。
 2. **配置字段全部 `.volatile()`**：面板保存即生效，读一律 `config.x.get()`，不缓存路径/URL。
-3. **服务是唯一写入者**：插件不解析、不存储记忆；唯一写盘例外是 `decision_answer`
+3. **服务是唯一写入者**：插件不解析、不存储记忆；唯一写盘例外是 `dsh_decision_answer`
    落盘时服务不可达的兜底（`decisions/<id>.md`，返回带 `note`）。
-4. **`when` 谓词不抛、不 await、不缓存**：`memory_*` 全可见；`decision_ask` 在记忆库
-   目录隐藏；`decision_answer` 只在记忆库目录可见。
+4. **`when` 谓词不抛、不 await、不缓存**：`memory_*` 全可见；`dsh_decision_ask` 在记忆库
+   目录隐藏；`dsh_decision_answer` 只在记忆库目录可见。
 5. **决策会话不 dispose**：留在侧边栏，插件重载靠 `agents.resume` 接回。
 6. **超时不取消决策会话**：`pending` 不等于同意，迟到回答仍落盘。
-7. **两个决策工具不声明 `isConcurrencySafe`**；`decision_ask` 不声明 `timeoutMs`。
+7. **两个决策工具不声明 `isConcurrencySafe`**；`dsh_decision_ask` 不声明 `timeoutMs`。
 8. **新建/恢复会话必须带 `agentOptions.provider/model`**（缺了真机抛 `has no provider/model`）。
 9. **工具输出必须无损 JSON**：`undefined` 会让宿主整条拒收，返回前 `compactJson`。
 10. **不引入新依赖**：只 import 需要的 `@deepseek-ai/*`；新依赖先在探针里验证解析。

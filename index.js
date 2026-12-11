@@ -4,25 +4,26 @@
  * **Host 半边：7 个记忆工具 + 2 个决策工具 + 对话自动捕获。**
  *
  * 形态（一句话）：记忆的读写全部代理给独立服务 `sg-mem`（`lib/proxy.js`）；
- * 决策 = 宿主 Agent 调 `decision_ask` → 插件在记忆库目录里开/复用一条普通会话 →
- * 那条会话用 `decision_answer` 把结论交回 → 插件落回工具结果。
+ * 决策 = 宿主 Agent 调 `dsh_decision_ask` → 插件在记忆库目录里开/复用一条普通会话 →
+ * 那条会话用 `dsh_decision_answer` 把结论交回 → 插件落回工具结果。
  *
  * 为什么决策会话是普通会话：subagent 会话在列表里看得见但打不开（路由拒绝 subagent
  * 归属的会话），而这里要求用户能打开、能插话、能打断。
  *
  * 可见性（`when`，声明期判定）：
  * - `memory_*`：全部可见（决策会话也要检索记忆）；
- * - `decision_ask`：调用方 cwd 落在记忆库时不可见（递归护栏）；
- * - `decision_answer`：只有记忆库里的会话可见。
+ * - `dsh_decision_ask`：调用方 cwd 落在记忆库时不可见（递归护栏）；
+ * - `dsh_decision_answer`：只有记忆库里的会话可见。
  *
  * 软依赖（`settings` / `sessionTitle` / `permissionPresets` / `sandboxPolicy`）一律
  * `ctx.get()` / `ctx.inject` 探测 + 降级，**不写进 `inject`**。
  */
 import z from '@deepseek-ai/schemastery'
 
-import { configuredLibraryPath, resolveLibraryPath, sameDirectory, syncLibraryPath } from './lib/config.js'
+import { sameDirectory } from './lib/config.js'
 import { registerCapture } from './lib/capture.js'
-import { ensureLibrary, statePathOf } from './lib/library.js'
+import { statePathOf } from './lib/library.js'
+import { readCachedLibraryDir, resolveLibraryDir, syncLibraryDir } from './lib/library-dir.js'
 import { createMemoryTools } from './lib/memory-tools.js'
 import { createPendingTable } from './lib/pending.js'
 import { createProxy } from './lib/proxy.js'
@@ -35,15 +36,13 @@ export const name = 'decision'
 
 /** 配置：全部 `volatile()`，面板改完即时生效。 */
 export const Config = z.object({
-  /** 记忆库目录（新的正式字段）。 */
-  memoryPath: z.string().default('').volatile(),
-  /** 旧字段，兼容已装配置；`memoryPath` 为空时生效。 */
-  libraryPath: z.string().default('$DSH_HOME/decision-library').volatile(),
-  /** sg-mem 服务地址。 */
-  memoryServerURL: z.string().default('http://127.0.0.1:31799').volatile(),
-  /** 服务访问令牌（后端配置了 token 才需要）。 */
-  memoryServerToken: z.string().default('').volatile(),
-  /** 是否自动捕获对话（turn/end 上报 /api/capture）。 */
+  /** sg-mem 服务地址（全局；工作区 `.ag-mem/config.json` 可覆盖）。 */
+  serverURL: z.string().default('http://127.0.0.1:31799').volatile(),
+  /** 用户 ID（全局；与 userToken 成对，后端校验是否匹配）。 */
+  userId: z.string().default('').volatile(),
+  /** 用户令牌（全局；多用户模式必填）。 */
+  userToken: z.string().default('').volatile(),
+  /** 是否自动捕获对话（turn/end 上报 /api/capture；工作区可覆盖）。 */
   captureEnabled: z.boolean().default(true).volatile(),
   sessionTtlHours: z.number().default(12).volatile(),
   defaultTimeoutSeconds: z.number().default(600).volatile(),
@@ -62,7 +61,7 @@ export const inject = ['tools', 'agents', 'workspaceRegistry']
 export function makeVisibilityPredicates(config) {
   const inLibrary = (agent) => {
     try {
-      const libDir = syncLibraryPath(config)
+      const libDir = syncLibraryDir()
       if (libDir === null) return false
       const cwd = agent?.session?.header?.cwd
       return typeof cwd === 'string' && sameDirectory(cwd, libDir)
@@ -127,12 +126,12 @@ export function apply(ctx, config) {
   // 提问：所有会话可见，但记忆库会话自己看不见（递归护栏）。
   ctx.effect(
     () => ctx.tools.register(tools.ask, { when: (activation) => visible.ask(activation) }),
-    'decision: tool decision_ask'
+    'decision: tool dsh_decision_ask'
   )
   // 回答：只有记忆库里的会话（含用户手动开的记忆库会话）能看见。
   ctx.effect(
     () => ctx.tools.register(tools.answer, { when: (activation) => visible.answer(activation) }),
-    'decision: tool decision_answer'
+    'decision: tool dsh_decision_answer'
   )
 
   // 对话自动捕获：turn/end 上报 /api/capture（服务端脱敏 + 落 JSONL）。
@@ -143,17 +142,10 @@ export function apply(ctx, config) {
     }
   }, 'decision: conversation capture')
 
-  // 启动时把骨架补一次：目录被删/首次安装都能自愈；失败只记日志，等下一次提问再试。
-  void resolveLibraryPath(configuredLibraryPath(config)).then(async (lib) => {
-    if (lib.ok !== true) {
-      console.warn(`[decision] ${lib.message}`)
-      return
-    }
-    try {
-      await ensureLibrary(lib.path)
-    } catch (error) {
-      console.warn(`[decision] 记忆库骨架创建失败：${error instanceof Error ? error.message : String(error)}`)
-    }
+  // 记忆库目录由服务端决定：先用上次的磁盘缓存让谓词立即可用，再异步刷新一次。
+  readCachedLibraryDir()
+  void resolveLibraryDir({ proxy }).then((lib) => {
+    if (lib.ok !== true) console.warn(`[decision] 记忆库目录未解析：${lib.message}`)
   })
 
   // 浏览器半边自绘「设置 → 简单记忆」页：声明期关掉本插件的自动表单。

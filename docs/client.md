@@ -13,14 +13,14 @@ DSH 客户端是**薄客户端**：
 
 - 记忆的读写、检索、落盘全部走后端 REST（`docs/design.md` §5）；
 - 插件自己**不解析、不存储**任何记忆条目；
-- 唯一保留的写盘路径是「`decision_answer` 落盘时服务不可达」的兜底（§6）；
+- 唯一保留的写盘路径是「`dsh_decision_answer` 落盘时服务不可达」的兜底（§6）；
 - dsh 专有的能力（会话、可见性、待答、TTL）放在插件里——这是其他 agent 给不了的。
 
 ```
 宿主会话 ──► memory_* 工具 ──REST──► 后端服务
-宿主会话 ──► decision_ask ──► 决策会话（cwd=记忆库）
+宿主会话 ──► dsh_decision_ask ──► 决策会话（cwd=记忆库）
                               ├─ memory_* 工具 ──REST──► 后端
-                              └─ decision_answer ──► 插件校验 ──REST──► 后端落盘
+                              └─ dsh_decision_answer ──► 插件校验 ──REST──► 后端落盘
 ```
 
 ## 1. 工具清单
@@ -48,32 +48,33 @@ DSH 客户端是**薄客户端**：
 
 | 工具 | 可见性 | 入参 | 输出 |
 | --- | --- | --- | --- |
-| `decision_ask` | 除记忆库目录外的所有会话 | `question`、`type?`（text/single/multi）、`options?`（≥2）、`context?`、`constraints?`、`decisionId?`、`timeoutSeconds?` | `{status,questionId,decisionId,decisionSessionId,selected?,text?,rationale?,confidence?,rejected?,recordPath?,note?}` |
-| `decision_answer` | 仅记忆库目录内的会话 | `status`（decided/need_info）、`answer.selected/text`、`rationale`、`confidence?`、`rejected?`、`missing?`、`questionId?` | `{status,decisionId,questionId,recordPath?,delivered,note?}` |
+| `dsh_decision_ask` | 除记忆库目录外的所有会话 | `question`、`type?`（text/single/multi）、`options?`（≥2）、`context?`、`constraints?`、`decisionId?`、`timeoutSeconds?` | `{status,questionId,decisionId,decisionSessionId,selected?,text?,rationale?,confidence?,rejected?,recordPath?,note?}` |
+| `dsh_decision_answer` | 仅记忆库目录内的会话 | `status`（decided/need_info）、`answer.selected/text`、`rationale`、`confidence?`、`rejected?`、`missing?`、`questionId?` | `{status,decisionId,questionId,recordPath?,delivered,note?}` |
 
-- `decision_ask` 不声明 `timeoutMs`（超时要返回 `pending` 语义，而不是被宿主协作式取消）；
-  `decision_answer` 一次性交付，失败可重试（待答登记不丢）。
-- `decision_answer` 的输出只在决策会话里出现，宿主会话看不到。
+- `dsh_decision_ask` 不声明 `timeoutMs`（超时要返回 `pending` 语义，而不是被宿主协作式取消）；
+  `dsh_decision_answer` 一次性交付，失败可重试（待答登记不丢）。
+- `dsh_decision_answer` 的输出只在决策会话里出现，宿主会话看不到。
 
 ### 1.3 预留：`memory_recall`（v0.2.x）
 
 Agent 召回记忆：`memory_recall({query, context?})` → 开/复用一条会话，让 agent 先
-`memory_search` 再给出「召回摘要 + 引用 uri」。与 `decision_ask` 共用会话管理与
-可见性规则，但不需要 `decision_answer` 交付，直接返回文本。先不进 v0.2 的必交付范围。
+`memory_search` 再给出「召回摘要 + 引用 uri」。与 `dsh_decision_ask` 共用会话管理与
+可见性规则，但不需要 `dsh_decision_answer` 交付，直接返回文本。先不进 v0.2 的必交付范围。
 
 ## 2. 可见性（`when` 谓词）
 
-声明期判定，**不 await、不抛、不缓存路径**；每次现读 `config.memoryPath/libraryPath.get()`：
+声明期判定，**不 await、不抛**；目录来自 `lib/library-dir.js` 的进程内缓存
+（由服务端 `/health.dataDir` 下发，重启后先读磁盘缓存）：
 
 ```js
-// lib/config.js: syncLibraryPath(config) -> 绝对路径 | null
+// lib/library-dir.js: syncLibraryDir() -> 目录 | null
 // 判同目录用 sameDirectory（realpath 失败也按字符串比较兜底）
 ask:    (activation) => !inLibrary(activation?.agent)   // 递归护栏
 answer: (activation) =>  inLibrary(activation?.agent)
 ```
 
 - `memory_*` 不做 when 限制：决策会话里也要检索记忆。
-- 用户手动在记忆库目录开会话，同样只有 `decision_answer`（符合「打开就能看/能答」）。
+- 用户手动在记忆库目录开会话，同样只有 `dsh_decision_answer`（符合「打开就能看/能答」）。
 - 路径不可解析（配置为空/非法）→ `inLibrary` 一律 false，不会把宿主会话误判成记忆库。
 
 ## 3. 决策会话生命周期
@@ -86,25 +87,25 @@ answer: (activation) =>  inLibrary(activation?.agent)
 | 标题 | `决策 · <调用方项目名>`，侧边栏可见 |
 | 权限 | `permissionPresets` workspace-write + `sandboxPolicy` 注册可写根（记忆库目录） |
 | 卸载 | 插件卸载只释放管理器；**不 dispose** 会话 |
-| 超时 | `decision_ask` 到点返回 `pending`；待答登记保留 30 分钟宽限，迟到回答仍落盘 |
+| 超时 | `dsh_decision_ask` 到点返回 `pending`；待答登记保留 30 分钟宽限，迟到回答仍落盘 |
 
 新建/恢复必须带 `agentOptions`（`provider` / `model`）：dsh 不会自己给插件会话挑模型，
 缺了第一回合就抛 `has no provider/model`（2026-12-10 真机故障）。回归探针：
 `probe/probe-session.mjs`。
 
-## 4. 调用路径：`decision_ask`
+## 4. 调用路径：`dsh_decision_ask`
 
 1. 归一化参数（`normalizeQuestion`：type 推断、options 校验、questionId 生成）。
 2. `modelRouteOf(agent)` 取路由；`resolveLibraryPath` 得到记忆库目录并确保骨架存在。
 3. `sessions.acquire(key, dir, callerCwd, route)` 找到/新建决策会话。
 4. 投进 `buildAskPrompt`（问题、类型、选项、context、约束、questionId、decisionId，
-   并要求先查记忆、必须用 `decision_answer` 交付、禁止自己写文件）。
+   并要求先查记忆、必须用 `dsh_decision_answer` 交付、禁止自己写文件）。
 5. `pending.add` 登记 → `race(回答 promise, 超时, abort)`。
 6. 结果：`decided / need_info / pending`，`toAskResult` + `compactJson` 返回给宿主。
 
 超时**不取消**决策会话；`pending` 不等于同意。
 
-## 5. 调用路径：`decision_answer`
+## 5. 调用路径：`dsh_decision_answer`
 
 1. 按本会话 id 取待答表；空 → 报错（只在被提问后可用）。
 2. `pickEntry` 精确配对 `questionId`（带 id 就按 id；没带必须恰好一条）。
@@ -119,7 +120,7 @@ answer: (activation) =>  inLibrary(activation?.agent)
 
 ## 6. 兜底写盘（唯一例外）
 
-- 触发条件：仅 `decision_answer` 落盘且 REST 不可达/失败。
+- 触发条件：仅 `dsh_decision_answer` 落盘且 REST 不可达/失败。
 - 内容：`decisions/<id>.md` 的 front-matter + 结论正文（`renderRecord`）。
 - 不做：不写 `MEMORY.md`（服务恢复后由服务重建）、不写记忆条目。
 - 返回里必须带 `note`，探针断言这一点。
@@ -128,8 +129,9 @@ answer: (activation) =>  inLibrary(activation?.agent)
 
 ```js
 requestMemory({ config, path, body, method = 'POST', timeoutMs = 15000 })
-  base = config.memoryServerURL.get()（去尾 /）
-  headers.authorization = Bearer config.memoryServerToken（仅非空时）
+  base = config.serverURL.get()（去尾 /）
+  headers.authorization = Bearer config.userToken（仅非空时）
+  headers['x-sg-mem-user-id'] = config.userId（仅非空时）
   abort 超时；非 2xx → Error(message 取响应 message/error)
 ```
 
@@ -138,7 +140,8 @@ requestMemory({ config, path, body, method = 'POST', timeoutMs = 15000 })
 | 情况 | 工具结果 |
 | --- | --- |
 | 连接失败 / 超时 | `记忆服务不可达（<url>），先启动 dsh-memory 服务（README 有启动命令）` |
-| 401 | `记忆服务拒绝访问：核对「设置 → 记忆库」的令牌与后端 token` |
+| 401 | `记忆服务拒绝访问（401）：核对 user_id / user_token` |
+| 403 | `记忆服务拒绝访问（403）：user_id 与 user_token 不匹配` |
 | 400/500 带 message | 原样透传后端 message（如「同名记忆已存在…」） |
 
 代理超时默认 15s；`memory_search` 可能因向量补算耗时，交给后端自己控制。
@@ -149,21 +152,23 @@ requestMemory({ config, path, body, method = 'POST', timeoutMs = 15000 })
 
 | 字段 | 控件 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| 记忆库路径 | 文本框 + 选择目录 | 空 → 回落 `libraryPath` | 会话 cwd、骨架目录、可见性判定 |
-| 服务地址 | 文本框 | `http://127.0.0.1:31799` | REST 根 |
-| 访问令牌 | 文本框 | 空 | 与后端 token 一致；不存明文（配置即配置） |
+| 服务地址（全局） | 文本框 | `http://127.0.0.1:31799` | REST 根 |
+| 用户 ID（全局） | 文本框 | 空 | `X-SG-MEM-User-Id`，多用户模式必填 |
+| 用户令牌（全局） | 密码框 | 空 | `Authorization: Bearer`，与用户 ID 成对 |
+| 记忆库（服务端） | 只读文本 | — | 测试连接后显示 `/health.dataDir`，不可配置 |
 | 会话过期（小时） | 数字 | 12 | 决策会话 TTL |
-| 默认等待（秒） | 数字 | 600 | decision_ask 等待上限，-1 不限 |
-| 测试连接 | 按钮 | — | `GET <服务地址>/health`，显示 ok/版本/条目数/向量状态 |
+| 默认等待（秒） | 数字 | 600 | dsh_decision_ask 等待上限，-1 不限 |
+| 测试连接 | 按钮 | — | `GET <服务地址>/health`（带身份头），显示条目数/捕获行/向量状态与服务端库目录 |
 
 保存走 `ctx.configForms.get('decision').set(字段, 值)` → `settings.mutate`；字段全是
 `.volatile()`，保存即生效，不用重启 dsh。
 
 ## 8.4 多用户与令牌
 
-后端开了 `multiUser` 后，`server.token`（工作区配置）或 `memoryServerToken`（插件设置）
-必须是**该用户的令牌**：每个用户看到的是自己的 `users/<id>/` 记忆库。令牌不对 → 401，
-工具返回「记忆服务拒绝访问」；管理员令牌只用于后端 `/api/users`，不能读记忆。
+后端开了 `multiUser` 后，鉴权是**两个参数**：`user_id` + `user_token`
+（工作区配置 `server.user_id` / `server.user_token`，或插件设置 `userId` / `userToken`）。
+每个用户看到的是自己的 `users/<id>/` 记忆库。令牌不对 → 401；`user_id` 与令牌不匹配 → 403。
+管理员令牌只用于后端 `/api/users`，不能读记忆。
 
 ## 8.5 客户端配置文件（全局 / 工作区）
 
@@ -187,9 +192,9 @@ DSH 客户端支持两层配置文件，用来覆盖设置页里的服务地址�
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `version` | number | 配置版本，当前 `1`；未知版本按兼容处理 |
-| `server.url` | string | sg-mem 服务地址，覆盖 `memoryServerURL` |
-| `server.token` | string | 访问令牌；多用户模式下必须是**用户令牌**，覆盖 `memoryServerToken` |
-| `memory.path` | string | 记忆库路径，覆盖 `memoryPath`（`decision_ask` 用它决定决策会话 cwd） |
+| `server.url` | string | sg-mem 服务地址，覆盖 `serverURL` |
+| `server.user_id` | string | 用户 ID，覆盖 `userId` |
+| `server.user_token` | string | 用户令牌，覆盖 `userToken`（旧写法 `server.token` 仍兼容） |
 | `capture.enabled` | boolean | 本范围是否参与对话自动捕获；`false` 时该目录的会话不上报 |
 
 未知字段忽略；值类型不对的字段同样忽略（不会让整份配置失效）。
@@ -199,7 +204,7 @@ DSH 客户端支持两层配置文件，用来覆盖设置页里的服务地址�
 ```
 工作区 .ag-mem/config.json
   > 全局 ~/.config/sg-mem/config.json
-  > 插件设置页（memoryServerURL / memoryServerToken / memoryPath）
+  > 插件设置页（serverURL / userId / userToken）
   > 内置默认（http://127.0.0.1:31799、$DSH_HOME/decision-library）
 ```
 
@@ -231,25 +236,32 @@ DSH 客户端支持两层配置文件，用来覆盖设置页里的服务地址�
 
 ### 热更新与生效范围
 
-- 插件在每次 `memory_*` 工具调用、`decision_ask`、捕获上报时现读现算，按 path+mtime 缓存；
+- 插件在每次 `memory_*` 工具调用、`dsh_decision_ask`、捕获上报时现读现算，按 path+mtime 缓存；
   改文件后**下一次调用**即生效。
 - `capture.enabled` 在 `turn/end` 上报前判断，关闭后只影响后续轮次，不影响已捕获内容。
 - 设置页里的字段仍然生效，只是被更高层配置文件覆盖。
 
 ### 与多用户的关系
 
-后端开 `multiUser` 后，`server.token` 决定这个范围属于哪个用户：插件发起的记忆读写、
-决策记录、对话捕获都会落到该用户的 `users/<id>/` 记忆库。令牌缺失或无效时，工具返回
-「记忆服务拒绝访问」，不会回退到别的用户。
+后端开 `multiUser` 后，`server.user_token`（+ `server.user_id`）决定这个范围属于哪个用户：
+插件发起的记忆读写、决策记录、对话捕获都会落到该用户的 `users/<id>/` 记忆库。
+令牌缺失或无效时返回 401，`user_id` 不匹配返回 403，不会回退到别的用户。
+
+### 记忆库目录不在这里
+
+记忆库目录由**服务端** `--data-dir` 决定（多用户下是 `users/<id>/`），配置文件里没有这个字段。
+客户端启动时 `GET /health` 取 `dataDir` 作为决策会话 cwd，并缓存到
+`<DSH_HOME>/state/sg-mem/library-dir.json`（重启后谓词立即可用）。
 
 ## 9. 配置字段（`index.js` Config）
 
+全部是**全局**字段（项目级覆盖写在 `.ag-mem/config.json`）；记忆库目录不在此列，由服务端决定。
+
 | 字段 | 默认 | volatile |
 | --- | --- | --- |
-| `libraryPath` | `$DSH_HOME/decision-library` | ✓（兼容旧配置，仅当 `memoryPath` 空时生效） |
-| `memoryPath` | `''` | ✓ |
-| `memoryServerURL` | `http://127.0.0.1:31799` | ✓ |
-| `memoryServerToken` | `''` | ✓ |
+| `serverURL` | `http://127.0.0.1:31799` | ✓ |
+| `userId` | `''` | ✓ |
+| `userToken` | `''` | ✓ |
 | `captureEnabled` | `true` | ✓（自动捕获开关；改后需重启宿主让订阅生效） |
 | `sessionTtlHours` | 12 | ✓ |
 | `defaultTimeoutSeconds` | 600 | ✓ |
@@ -277,9 +289,9 @@ DSH 客户端支持两层配置文件，用来覆盖设置页里的服务地址�
 
 1. 设置页改服务地址/令牌 → 测试连接立即变色；改记忆库路径 → 可见性跟着变。
 2. 宿主会话：`memory_write → memory_search → memory_read → memory_edit → memory_forget` 闭环。
-3. `decision_ask`：返回 `status=decided`、`selected`、`recordPath`；记录出现在 `decisions/` 与 `MEMORY.md`。
-4. 记忆库会话侧边栏可打开；会话里只有 `decision_answer`（没有 `decision_ask`）。
-5. 停掉服务：`memory_*` 给出「不可达」错误；`decision_answer` 本地兜底并带 note。
+3. `dsh_decision_ask`：返回 `status=decided`、`selected`、`recordPath`；记录出现在 `decisions/` 与 `MEMORY.md`。
+4. 记忆库会话侧边栏可打开；会话里只有 `dsh_decision_answer`（没有 `dsh_decision_ask`）。
+5. 停掉服务：`memory_*` 给出「不可达」错误；`dsh_decision_answer` 本地兜底并带 note。
 6. 重启服务后：兜底记录可被 `memory_search` 检索到。
 
 ## 11. 改动联动

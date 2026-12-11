@@ -1,7 +1,7 @@
 /**
  * 探针：决策会话的创建/恢复参数（2026-12-10 真机故障的回归探针）。
  *
- * 真机故障：`decision_ask` 等 600 秒返回 pending，决策会话第一回合直接报
+ * 真机故障：`dsh_decision_ask` 等 600 秒返回 pending，决策会话第一回合直接报
  * `agent "..." has no provider/model: set AgentOptions.provider and AgentOptions.model
  * or record a model selection`。原因是 `ctx.agents.create` / `ctx.agents.resume` 没带
  * `agentOptions`。旧探针把 agents 全换成假实现，所以没测到这条。
@@ -13,7 +13,7 @@
  *   4. 没有可用的路由：明确拒绝，不带着空路由去 create
  *   5. 过期重建 / resume 成功 / resume 失败重建：都带着路由
  *   6. 改库路径：旧会话 cwd 不匹配 → 新建，并带路由
- *   7. `decision_ask` 把调用方的路由透传给会话管理器
+ *   7. `dsh_decision_ask` 把调用方的路由透传给会话管理器
  *
  * 跑法：node probe/probe-session.mjs
  */
@@ -246,7 +246,7 @@ const route = { provider: 'deepseek', model: 'v4' }
   manager.dispose()
 }
 
-// 7. decision_ask 把路由透传给会话管理器 ------------------------------------------
+// 7. dsh_decision_ask 把路由透传给会话管理器 ------------------------------------------
 {
   const askLibrary = join(work, 'ask-library')
   await ensureLibrary(askLibrary)
@@ -271,7 +271,7 @@ const route = { provider: 'deepseek', model: 'v4' }
     session: { id: 'caller', header: { cwd: work }, requestHeader: () => undefined },
     model: { current: () => ({ provider: 'deepseek', model: 'v4', reasoningEffort: 'high' }) }
   }
-  // decision_ask 的等待计时器是 unref 的：探针里加一个 ref 计时器，别让进程先退出。
+  // dsh_decision_ask 的等待计时器是 unref 的：探针里加一个 ref 计时器，别让进程先退出。
   const keepAlive = setTimeout(() => {}, 500)
   const result = await tools.ask.execute(
     { question: '自测：路由透传成功吗？', type: 'text', timeout: 0.05 },
@@ -310,7 +310,7 @@ const route = { provider: 'deepseek', model: 'v4' }
     { question: '自测：交付路径的输出是无损 JSON 吗？', type: 'single', options: [{ label: '通过' }], timeout: 5 },
     { agent: caller, callId: 'call-2', signal: new AbortController().signal }
   )
-  // 等登记挂上再交回一条结论（模拟决策员调用 decision_answer 后的 settle）。
+  // 等登记挂上再交回一条结论（模拟决策员调用 dsh_decision_answer 后的 settle）。
   await new Promise((resolve) => setTimeout(resolve, 20))
   const settled = pending.settle('call-2', {
     status: 'decided',

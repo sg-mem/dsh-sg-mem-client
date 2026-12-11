@@ -24,6 +24,7 @@ import { createStateStore, emptyState, readState } from '../lib/state.js'
 import { createTools, normalizeQuestion, pickEntry, validateAnswer } from '../lib/tools.js'
 import { buildAskPrompt } from '../lib/prompt.js'
 import { makeVisibilityPredicates } from '../index.js'
+import { rememberLibraryDir, resetLibraryDirCache, syncLibraryDir } from '../lib/library-dir.js'
 
 let passed = 0
 const failures = []
@@ -62,9 +63,9 @@ function checkThrows(fn, name, contains) {
 /** 造一个假 volatile 配置。 */
 function fakeConfig(overrides = {}) {
   const values = {
-    memoryPath: '',
-    libraryPath: '$DSH_HOME/decision-library',
-    memoryServerURL: 'http://127.0.0.1:31799',
+    serverURL: 'http://127.0.0.1:31799',
+    userId: '',
+    userToken: '',
     captureEnabled: true,
     sessionTtlHours: 12,
     defaultTimeoutSeconds: 600,
@@ -73,9 +74,9 @@ function fakeConfig(overrides = {}) {
     ...overrides
   }
   return {
-    memoryPath: { get: () => values.memoryPath },
-    libraryPath: { get: () => values.libraryPath },
-    memoryServerURL: { get: () => values.memoryServerURL },
+    serverURL: { get: () => values.serverURL },
+    userId: { get: () => values.userId },
+    userToken: { get: () => values.userToken },
     captureEnabled: { get: () => values.captureEnabled },
     sessionTtlHours: { get: () => values.sessionTtlHours },
     defaultTimeoutSeconds: { get: () => values.defaultTimeoutSeconds },
@@ -91,8 +92,8 @@ check(expandLibraryPath('$DSH_HOME/decision-library', { DSH_HOME: '/tmp/dsh' }) 
 check(expandLibraryPath('${DSH_HOME}/x', { DSH_HOME: '/tmp/dsh' }) === '/tmp/dsh/x', '1b ${DSH_HOME} 展开')
 check(expandLibraryPath('~/lib', {}) === normalizeDir(join(homedir(), 'lib')), '1c ~ 展开')
 check(expandLibraryPath('rel/lib', {}, '/tmp/base') === '/tmp/base/rel/lib', '1d 相对路径按 cwd 解析')
-checkThrows(() => expandLibraryPath('', {}), '1e 空路径报错', 'libraryPath')
-checkThrows(() => expandLibraryPath('   ', {}), '1f 空白路径报错', 'libraryPath')
+checkThrows(() => expandLibraryPath('', {}), '1e 空路径报错', '由服务端 --data-dir 决定')
+checkThrows(() => expandLibraryPath('   ', {}), '1f 空白路径报错', '由服务端 --data-dir 决定')
 check(sameDirectory('/tmp/x/', '/tmp/x') === true, '1g 尾斜杠不影响同一目录判定')
 check(sameDirectory('/tmp/x', '/tmp/y') === false, '1h 不同目录判定为否')
 check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一目录')
@@ -111,7 +112,7 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
   const first = await ensureLibrary(dir)
   check(first.created.includes('AGENTS.md'), '2a 首次创建 AGENTS.md', JSON.stringify(first.created))
   const agents = await readFile(join(dir, 'AGENTS.md'), 'utf8')
-  check(agents.includes('decision_answer'), '2c AGENTS.md 提到 decision_answer')
+  check(agents.includes('dsh_decision_answer'), '2c AGENTS.md 提到 dsh_decision_answer')
   const second = await ensureLibrary(dir)
   check(second.created.length === 0, '2e 重复 ensure 不重写已有文件', JSON.stringify(second.created))
   check(recordPathOf(dir, 'x') === join(dir, 'decisions', 'x.md'), '2f 记录路径（兜底写盘用）')
@@ -214,8 +215,8 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
     proxy: { request: async () => ({ ok: true }) },
     sessions: { acquire: async () => ({ ok: false, message: 'probe' }) }
   })
-  check(typeof tools.ask.execute === 'function' && tools.ask.name === 'decision_ask', '5a 提问工具定义')
-  check(typeof tools.answer.execute === 'function' && tools.answer.name === 'decision_answer', '5b 回答工具定义')
+  check(typeof tools.ask.execute === 'function' && tools.ask.name === 'dsh_decision_ask', '5a 提问工具定义')
+  check(typeof tools.answer.execute === 'function' && tools.answer.name === 'dsh_decision_answer', '5b 回答工具定义')
   check(tools.ask.parameters?.type === 'object', '5c 参数编译成对象根', JSON.stringify(tools.ask.parameters?.type))
   check(tools.ask.parameters?.properties?.options?.items !== undefined, '5d 嵌套数组参数编译通过')
   check(tools.ask.isConcurrencySafe === undefined, '5e 提问不声明并发安全')
@@ -225,7 +226,9 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
 
 // #region 6. 可见性谓词
 {
-  const config = fakeConfig({ memoryPath: '/srv/decision-library', libraryPath: '/srv/decision-library' })
+  // 目录由服务端下发：把它记进缓存，谓词据此判定（不读配置）。
+  await rememberLibraryDir('/srv/decision-library', 'health', { DSH_HOME: work })
+  const config = fakeConfig()
   const visible = makeVisibilityPredicates(config)
   const inside = { agent: { session: { header: { cwd: '/srv/decision-library' } } } }
   const outside = { agent: { session: { header: { cwd: '/data/ai/dsh' } } } }
@@ -235,10 +238,12 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
   check(visible.ask(outside) === true, '6c 库外看得到提问')
   check(visible.answer(outside) === false, '6d 库外看不到回答')
   check(visible.ask(missing) === true && visible.answer(missing) === false, '6e 没有 cwd 时按库外处理')
-  const broken = makeVisibilityPredicates(fakeConfig({ libraryPath: '' }))
+  resetLibraryDirCache()
+  const broken = makeVisibilityPredicates(fakeConfig())
   check(broken.ask(outside) === true && broken.answer(outside) === false, '6f 配置坏掉时降级为库外')
   check(broken.ask(inside) === true, '6g 配置坏掉时不会把所有会话都当成决策库（不抛错）')
-  const trailing = makeVisibilityPredicates(fakeConfig({ libraryPath: '/srv/decision-library/' }))
+  await rememberLibraryDir('/srv/decision-library/', 'health', { DSH_HOME: work })
+  const trailing = makeVisibilityPredicates(fakeConfig())
   check(trailing.answer(inside) === true, '6h 尾斜杠不影响可见性')
 }
 // #endregion
@@ -284,7 +289,7 @@ check(sameDirectory(undefined, '/tmp/x') === false, '1i undefined 不算同一�
     questionId: 'q1',
     decisionId: 'd1'
   })
-  check(prompt.includes('decision_answer'), '7a 提示词要求用 decision_answer 交付')
+  check(prompt.includes('dsh_decision_answer'), '7a 提示词要求用 dsh_decision_answer 交付')
   check(prompt.includes('复用') && prompt.includes('新建'), '7b 提示词列出选项')
   check(prompt.includes('不要自己写文件'), '7c 提示词禁止决策员写库')
   check(prompt.includes('q1') && prompt.includes('d1'), '7d 提示词带 questionId / decisionId')

@@ -49,8 +49,7 @@ const port = server.address().port
 
 await writeFile(configFile, JSON.stringify({
   version: 1,
-  server: { url: `http://127.0.0.1:${port}`, token: 'ws-token' },
-  memory: { path: '/tmp/ws-lib' },
+  server: { url: `http://127.0.0.1:${port}`, user_id: 'u-1', user_token: 'ws-token' },
   capture: { enabled: false }
 }), 'utf8')
 clearWorkspaceConfigCache()
@@ -58,12 +57,12 @@ clearWorkspaceConfigCache()
 check(findWorkspaceConfig(nested)?.path === configFile, '1a 从嵌套目录向上找到配置', JSON.stringify(findWorkspaceConfig(nested)))
 const loaded = loadWorkspaceConfig(nested)
 check(loaded.ok === true && loaded.config.serverURL === `http://127.0.0.1:${port}`, '1b load 规范化 url', JSON.stringify(loaded))
-check(loaded.config.serverToken === 'ws-token' && loaded.config.memoryPath === '/tmp/ws-lib', '1c token/memoryPath 生效')
+check(loaded.config.userToken === 'ws-token' && loaded.config.userId === 'u-1', '1c user_id / user_token 生效', JSON.stringify(loaded.config))
 check(normalizeWorkspaceConfig({ version: 2, server: { url: '  http://x/  ' }, capture: { enabled: true } }).serverURL === 'http://x', '1d normalize 去尾斜杠')
 const again = loadWorkspaceConfig(nested)
 check(again === loaded, '1e 同一 mtime 命中缓存')
 
-const values = { memoryPath: '/tmp/plugin-lib', memoryServerURL: 'http://127.0.0.1:9', memoryServerToken: 'plugin-token', captureEnabled: true }
+const values = { serverURL: 'http://127.0.0.1:9', userId: 'plugin-user', userToken: 'plugin-token', captureEnabled: true }
 const config = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }]))
 const proxy = createProxy({ config })
 const tools = createMemoryTools({ config, proxy })
@@ -95,7 +94,7 @@ await new Promise((resolve) => setTimeout(resolve, 30))
   await mkdir(bare, { recursive: true })
   clearWorkspaceConfigCache()
   const globalOnly = loadClientConfig(bare)
-  check(globalOnly.config.serverURL === 'http://127.0.0.1:31791' && globalOnly.config.serverToken === 'global-token', '4a 无工作区配置时用全局配置', JSON.stringify(globalOnly.config))
+  check(globalOnly.config.serverURL === 'http://127.0.0.1:31791' && globalOnly.config.userToken === 'global-token', '4a 无工作区配置时用全局配置', JSON.stringify(globalOnly.config))
   check(globalOnly.sources.some((item) => item.startsWith('global:')), '4b 记录来源 global')
   const merged = loadClientConfig(nested)
   check(merged.config.serverURL === `http://127.0.0.1:${port}`, '4c 工作区覆盖全局 url', merged.config.serverURL)

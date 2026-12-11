@@ -3,13 +3,15 @@
  *
  * **浏览器半边：「设置 → 简单记忆」一页。**
  *
- * 配置行：
- *   1. 记忆库路径（文本框 + 「选择目录」+ 「保存」）
- *   2. 服务地址（`http://127.0.0.1:31799`）
- *   3. 访问令牌（可选；后端 token 配了才需要）
+ * 配置行（全部**全局**字段；项目级覆盖写在 `<项目>/.ag-mem/config.json`）：
+ *   1. 服务地址（`http://127.0.0.1:31799`）
+ *   2. 用户 ID（`X-SG-MEM-User-Id`）
+ *   3. 用户令牌（`Authorization: Bearer`）
  *   4. 会话过期（小时）
  *   5. 默认等待（秒）
- *   6. 测试连接（`GET /health`）
+ *   6. 测试连接（`GET /health`，顺带显示服务端回报的记忆库目录）
+ *
+ * 记忆库目录不在这里配：它由服务端 `--data-dir` 决定，只读显示。
  *
  * 写入走官方通路：`ctx.configForms.get('decision')` → `set(字段, 值)` → 远端
  * `settings.mutate`。`ns` 必须逐字等于 profile 里那行插件的 id（`cordis.patch.yml` 里是
@@ -27,12 +29,14 @@ window.__ModuleLoader__.load({
     const zh = {
       nav: '简单记忆',
       intro: 'sg-mem 的 DSH 客户端：记忆读写全部代理给后端服务；决策会话按「发起提问的项目」各一条普通会话，能在侧边栏打开、能插话、能打断。这里的修改保存后立即生效。',
-      pathLabel: '记忆库路径',
-      pathHint: '决策文件、记忆条目与 MEMORY.md 都落在这个目录；目录不存在会自动创建。路径改了以后，旧会话留在侧边栏，新提问会在新路径重新开一条。',
-      urlLabel: '服务地址',
-      urlHint: 'sg-mem 后端地址，默认 http://127.0.0.1:31799。服务没启动时记忆工具会报「不可达」，决策落盘会本地兜底。',
-      tokenLabel: '访问令牌',
-      tokenHint: '后端配置了 token 才需要填；与服务端 --token / DSH_MEMORY_TOKEN 一致。',
+      urlLabel: '服务地址（全局）',
+      urlHint: 'sg-mem 后端地址，默认 http://127.0.0.1:31799。服务没启动时记忆工具会报「不可达」，决策落盘会本地兜底。项目级地址写在 <项目>/.ag-mem/config.json。',
+      userIdLabel: '用户 ID（全局）',
+      userIdHint: '多用户模式下的用户标识，随请求头发给服务端；与令牌不匹配会被拒（403）。单用户模式留空即可。',
+      tokenLabel: '用户令牌（全局）',
+      tokenHint: '多用户模式必填，与用户 ID 成对；单用户模式填服务端 --token。',
+      libraryLabel: '记忆库（服务端）',
+      libraryHint: '由服务端 --data-dir 决定，客户端只读。测试连接后显示。',
       ttlLabel: '会话过期（小时）',
       ttlHint: '同一条决策会话空闲超过这么久，下次提问就新开一条（旧会话不删，仍可查看）。默认 12。',
       timeoutLabel: '默认等待（秒）',
@@ -54,12 +58,14 @@ window.__ModuleLoader__.load({
     const en = {
       nav: 'Simple memory',
       intro: 'DSH client for sg-mem: memory tools proxy the backend; decision sessions are ordinary sessions per project — open, interject, or stop them from the sidebar. Changes here apply immediately.',
-      pathLabel: 'Memory library path',
-      pathHint: 'Decision files, memories and MEMORY.md live here; the directory is created when missing. After changing the path, old sessions stay in the sidebar and new questions start fresh under the new path.',
-      urlLabel: 'Service URL',
-      urlHint: 'sg-mem backend address, default http://127.0.0.1:31799. When the service is down, memory tools report unreachable and decision records fall back to local writes.',
-      tokenLabel: 'Access token',
-      tokenHint: 'Only needed when the backend has a token; must match --token / DSH_MEMORY_TOKEN.',
+      urlLabel: 'Service URL (global)',
+      urlHint: 'sg-mem backend address, default http://127.0.0.1:31799. Project-level overrides go in <project>/.ag-mem/config.json.',
+      userIdLabel: 'User ID (global)',
+      userIdHint: 'Multi-user identity sent as a request header; a mismatch with the token is rejected (403). Leave empty in single-user mode.',
+      tokenLabel: 'User token (global)',
+      tokenHint: 'Required in multi-user mode, paired with the user ID; in single-user mode use the server --token.',
+      libraryLabel: 'Library (server)',
+      libraryHint: 'Decided by the server --data-dir; read-only here. Shown after a connection test.',
       ttlLabel: 'Session expiry (hours)',
       ttlHint: 'A decision session idle longer than this starts fresh on the next question (the old session is kept and remains readable). Default 12.',
       timeoutLabel: 'Default wait (seconds)',
@@ -116,9 +122,10 @@ window.__ModuleLoader__.load({
         )
         const value = snapshot.value ?? {}
 
-        const [path, setPath] = React.useState('')
         const [url, setUrl] = React.useState('')
+        const [userId, setUserId] = React.useState('')
         const [token, setToken] = React.useState('')
+        const [library, setLibrary] = React.useState('')
         const [ttl, setTtl] = React.useState('')
         const [timeout, setTimeoutSec] = React.useState('')
         const [message, setMessage] = React.useState(null)
@@ -127,13 +134,12 @@ window.__ModuleLoader__.load({
 
         React.useEffect(() => {
           if (editing) return
-          const rawPath = typeof value.memoryPath === 'string' && value.memoryPath !== '' ? value.memoryPath : value.libraryPath
-          if (typeof rawPath === 'string') setPath(rawPath)
-          if (typeof value.memoryServerURL === 'string') setUrl(value.memoryServerURL)
-          if (typeof value.memoryServerToken === 'string') setToken(value.memoryServerToken)
+          if (typeof value.serverURL === 'string') setUrl(value.serverURL)
+          if (typeof value.userId === 'string') setUserId(value.userId)
+          if (typeof value.userToken === 'string') setToken(value.userToken)
           if (value.sessionTtlHours !== undefined) setTtl(String(value.sessionTtlHours))
           if (value.defaultTimeoutSeconds !== undefined) setTimeoutSec(String(value.defaultTimeoutSeconds))
-        }, [value.memoryPath, value.libraryPath, value.memoryServerURL, value.memoryServerToken, value.sessionTtlHours, value.defaultTimeoutSeconds, editing])
+        }, [value.serverURL, value.userId, value.userToken, value.sessionTtlHours, value.defaultTimeoutSeconds, editing])
 
         if (snapshot.status === 'loading' || snapshot.status === 'idle') {
           return h('section', { style: { maxWidth: '760px', padding: '8px 0' } },
@@ -154,24 +160,6 @@ window.__ModuleLoader__.load({
           setMessage(ok ? { kind: 'ok', text: t('saved') } : { kind: 'error', text: t('saveFailed') })
         }
 
-        /** 让宿主的原生目录选择器返回一个绝对路径（取消返回 null）。 */
-        const pick = async () => {
-          try {
-            const result = await ctx.remote.directoryPicker.pick()
-            if (result.ok !== true) {
-              setMessage({ kind: 'error', text: `${t('pickFailed')}${result.error?.message ?? ''}` })
-              return
-            }
-            if (typeof result.value === 'string' && result.value !== '') {
-              setEditing(true)
-              setPath(result.value)
-              setMessage(null)
-            }
-          } catch (error) {
-            setMessage({ kind: 'error', text: `${t('pickFailed')}${error instanceof Error ? error.message : String(error)}` })
-          }
-        }
-
         /** 测试连接：直接 GET /health（服务对 /health 开了 CORS）。 */
         const testConnection = async () => {
           setTesting(true)
@@ -180,9 +168,11 @@ window.__ModuleLoader__.load({
           try {
             const headers = {}
             if (token.trim() !== '') headers.authorization = `Bearer ${token.trim()}`
+            if (userId.trim() !== '') headers['x-sg-mem-user-id'] = userId.trim()
             const response = await fetch(`${base}/health`, { method: 'GET', headers })
             const body = await response.json()
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            if (typeof body.dataDir === 'string') setLibrary(body.dataDir)
             const entries = body.counts ? Object.values(body.counts).reduce((sum, item) => sum + Number(item ?? 0), 0) : 0
             const lines = body.capture?.lines ?? 0
             const vector = body.embedding?.ready ? '已连接' : body.embedding?.enabled ? '未就绪' : '关闭'
@@ -198,32 +188,6 @@ window.__ModuleLoader__.load({
           h('div', { style: labelStyle }, label),
           h('div', { style: hintStyle }, hint),
           control)
-
-        const pathRow = row('path', t('pathLabel'), t('pathHint'),
-          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
-            h('input', {
-              value: path,
-              disabled,
-              'aria-label': t('pathLabel'),
-              onChange: (event) => {
-                setEditing(true)
-                setPath(event.currentTarget.value)
-                setMessage(null)
-              },
-              style: { ...inputStyle, flex: '1 1 320px', minWidth: '240px' }
-            }),
-            h('button', {
-              type: 'button',
-              disabled,
-              onClick: pick,
-              style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
-            }, t('pick')),
-            h('button', {
-              type: 'button',
-              disabled,
-              onClick: () => save('memoryPath', path),
-              style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
-            }, t('save'))))
 
         const urlRow = row('url', t('urlLabel'), t('urlHint'),
           h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
@@ -241,7 +205,27 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               disabled,
-              onClick: () => save('memoryServerURL', url),
+              onClick: () => save('serverURL', url),
+              style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
+            }, t('save'))))
+
+        const userIdRow = row('userId', t('userIdLabel'), t('userIdHint'),
+          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
+            h('input', {
+              value: userId,
+              disabled,
+              'aria-label': t('userIdLabel'),
+              onChange: (event) => {
+                setEditing(true)
+                setUserId(event.currentTarget.value)
+                setMessage(null)
+              },
+              style: { ...inputStyle, flex: '1 1 240px', minWidth: '200px' }
+            }),
+            h('button', {
+              type: 'button',
+              disabled,
+              onClick: () => save('userId', userId),
               style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
             }, t('save'))))
 
@@ -262,7 +246,7 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               disabled,
-              onClick: () => save('memoryServerToken', token),
+              onClick: () => save('userToken', token),
               style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
             }, t('save'))))
 
@@ -309,6 +293,9 @@ window.__ModuleLoader__.load({
               style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
             }, t('save'))))
 
+        const libraryRow = row('library', t('libraryLabel'), t('libraryHint'),
+          h('code', { style: { ...inputStyle, display: 'block', minHeight: '18px' } }, library === '' ? '—' : library))
+
         const testRow = row('test', t('test'), t('urlHint'),
           h('button', {
             type: 'button',
@@ -326,9 +313,10 @@ window.__ModuleLoader__.load({
           h('h2', { style: { margin: '0 0 6px' } }, t('nav')),
           h('p', { style: { ...hintStyle, marginBottom: '10px' } }, t('intro')),
           notice,
-          pathRow,
           urlRow,
+          userIdRow,
           tokenRow,
+          libraryRow,
           ttlRow,
           timeoutRow,
           testRow,

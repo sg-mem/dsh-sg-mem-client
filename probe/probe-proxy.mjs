@@ -1,5 +1,5 @@
 /**
- * 探针：`lib/memory-tools.js`（7 个记忆工具代理）+ `decision_answer` 的服务/兜底两条路径。
+ * 探针：`lib/memory-tools.js`（7 个记忆工具代理）+ `dsh_decision_answer` 的服务/兜底两条路径。
  *
  * 用真实 node:http 桩服务，验证：
  *   1. 每个工具打到正确的 REST 路径与入参；

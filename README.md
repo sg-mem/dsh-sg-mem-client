@@ -1,7 +1,7 @@
 # dsh-sg-mem-client · DSH 客户端
 
 **简单记忆（sg-mem）的 DSH 客户端**：薄客户端，注册 7 个记忆工具（代理 sg-mem 服务的
-REST）+ 2 个 dsh 特色工具（`decision_ask` / `decision_answer`，把问题交给一条真正的
+REST）+ 2 个 dsh 特色工具（`dsh_decision_ask` / `dsh_decision_answer`，把问题交给一条真正的
 dsh 会话，先查记忆再分析）。另有对话自动捕获上报、设置页。
 
 后端服务在另一仓库：`/data/ai/dsh/sg-mem`（`sg-mem` 服务，默认 `127.0.0.1:31799`）。
@@ -11,10 +11,10 @@ dsh 会话，先查记忆再分析）。另有对话自动捕获上报、设置�
 | 工具 | 作用 |
 | --- | --- |
 | `memory_write` / `read` / `edit` / `search` / `list` / `forget` | 记忆读写与检索，一一映射后端 REST |
-| `decision_ask` / `decision_answer` | 决策会话：提问交给记忆库会话，结论落盘并交回 |
+| `dsh_decision_ask` / `dsh_decision_answer` | 决策会话：提问交给记忆库会话，结论落盘并交回 |
 
-可见性：`memory_*` 全部会话可见；`decision_ask` 在记忆库目录里隐藏（递归护栏）；
-`decision_answer` 只在记忆库目录会话里可见。
+可见性：`memory_*` 全部会话可见；`dsh_decision_ask` 在记忆库目录里隐藏（递归护栏）；
+`dsh_decision_answer` 只在记忆库目录会话里可见。
 
 ## 安装
 
