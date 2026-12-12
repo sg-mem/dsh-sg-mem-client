@@ -3,8 +3,9 @@
  *
  * 覆盖：
  *   1. 模块 id/包名、inject 三项、apply 注册设置页与图标；
- *   2. 四行控件（服务地址 / API 密钥 / 空间 ID / 捕获开关）读 `configForms.get('decision')` 快照；
- *   3. 保存走 `configForm.set(字段, 值)`，捕获开关直接发布尔值；
+ *   2. 六行控件（服务地址 / API 密钥 / 空间 ID / 项目标识 / 捕获开关 / 召回开关）
+ *      读 `configForms.get('decision')` 快照；
+ *   3. 保存走 `configForm.set(字段, 值)`，两个开关直接发布尔值；
  *   4. 测试连接：GET /health + GET /api/v1/space，带密钥与空间头，显示空间/身份；
  *   5. 测试连接失败（401 / space_required）给出可读原因；
  *   6. 只读 profile / 配置不可用 / 加载中三种降级。
@@ -129,7 +130,9 @@ let formValue = {
   serverURL: 'http://127.0.0.1:31799',
   apiKey: 'sgm_abc',
   spaceId: 'sp_abc',
-  captureEnabled: true
+  captureEnabled: true,
+  recallEnabled: true,
+  projectId: 'sg-mem'
 }
 let formStatus = 'ready'
 let formWritable = true
@@ -216,15 +219,18 @@ react.reset()
 const t = (key) => dictionaries.decision.zh[key] ?? key
 let tree = render(sectionEntry.component, { t })
 const inputs = findAll(tree, (node) => node.type === 'input')
-check(inputs.length === 4, '3a 四个输入控件（地址/密钥/空间/捕获开关）', String(inputs.length))
+check(inputs.length === 6, '3a 六个输入控件（地址/密钥/空间/项目/捕获/召回）', String(inputs.length))
 check(inputs[0].props.value === 'http://127.0.0.1:31799', '3b 服务地址初值来自快照', String(inputs[0].props.value))
 check(inputs[1].props.type === 'password' && inputs[1].props.value === 'sgm_abc', '3c 密钥是密码框且初值来自快照')
 check(inputs[2].props.value === 'sp_abc', '3d 空间 ID 初值来自快照')
-check(inputs[3].props.type === 'checkbox' && inputs[3].props.checked === true, '3e 捕获开关初值来自快照')
+check(inputs[3].props.value === 'sg-mem', '3d2 项目标识初值来自快照', String(inputs[3].props.value))
+check(inputs[4].props.type === 'checkbox' && inputs[4].props.checked === true, '3e 捕获开关初值来自快照')
+check(inputs[5].props.type === 'checkbox' && inputs[5].props.checked === true, '3e2 召回开关初值来自快照')
 const buttons = findAll(tree, (node) => node.type === 'button')
-check(buttons.length === 4, '3f 四个按钮（三个保存 + 测试连接）', String(buttons.length))
+check(buttons.length === 5, '3f 五个按钮（四个保存 + 测试连接）', String(buttons.length))
 const text = textOf(tree)
-check(text.includes('服务地址（全局）') && text.includes('API 密钥（全局）') && text.includes('空间 ID（全局）') && text.includes('对话自动捕获'), '3g 行标签都在')
+check(text.includes('服务地址（全局）') && text.includes('API 密钥（全局）') && text.includes('空间 ID（全局）')
+  && text.includes('默认项目标识') && text.includes('会话开始自动召回') && text.includes('对话自动捕获'), '3g 行标签都在')
 check(text.includes('测试连接'), '3h 有测试连接按钮')
 check(findAll(tree, (node) => node.type === 'h2').some((node) => textOf(node) === '简单记忆'), '3i 页标题是简单记忆')
 // #endregion
@@ -240,9 +246,21 @@ check(textOf(tree).includes('已保存，立即生效。'), '4b 保存成功有�
 // #endregion
 
 // #region 交互：捕获开关直接落布尔值
-findAll(tree, (node) => node.type === 'input')[3].props.onChange({ currentTarget: { checked: false } })
+findAll(tree, (node) => node.type === 'input')[4].props.onChange({ currentTarget: { checked: false } })
 await new Promise((resolve) => setTimeout(resolve, 10))
-check(setCalls.some(([field, value]) => field === 'captureEnabled' && value === false), '5a 开关保存布尔值', JSON.stringify(setCalls))
+check(setCalls.some(([field, value]) => field === 'captureEnabled' && value === false), '5a 捕获开关保存布尔值', JSON.stringify(setCalls))
+
+tree = render(sectionEntry.component, { t })
+findAll(tree, (node) => node.type === 'input')[5].props.onChange({ currentTarget: { checked: false } })
+await new Promise((resolve) => setTimeout(resolve, 10))
+check(setCalls.some(([field, value]) => field === 'recallEnabled' && value === false), '5b 召回开关保存布尔值', JSON.stringify(setCalls))
+
+tree = render(sectionEntry.component, { t })
+const projectInput = findAll(tree, (node) => node.type === 'input')[3]
+projectInput.props.onChange({ currentTarget: { value: 'other-project' } })
+tree = render(sectionEntry.component, { t })
+await findAll(tree, (node) => node.type === 'button').filter((node) => textOf(node) === '保存')[3].props.onClick()
+check(setCalls.some(([field, value]) => field === 'projectId' && value === 'other-project'), '5c 项目标识保存走 configForm.set(projectId)', JSON.stringify(setCalls))
 // #endregion
 
 // #region 交互：测试连接

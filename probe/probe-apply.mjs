@@ -2,8 +2,8 @@
  * 探针：`apply()` 装配（假 ctx，不启动 Host）。
  *
  * 覆盖：
- *   1. 注册 10 个记忆工具 + 1 个 ask，全部不带 `when`（服务端按空间授权判可见范围）；
- *   2. 注册对话捕获处理器（订阅 session/event）；
+ *   1. 注册 12 个记忆工具 + 1 个 ask，全部不带 `when`（服务端按空间授权判可见范围）；
+ *   2. 注册会话开始召回（agent/pre-step）与对话捕获（session/event）处理器；
  *   3. `settings.configure({auto:false})` 被调用（关掉自动表单，用自绘页）；
  *   4. 没有 settings 服务时降级不抛；
  *   5. 卸载 disposer 不抛；Config 字段与行 id 正确。
@@ -34,7 +34,9 @@ function fakeConfig() {
     serverURL: 'http://127.0.0.1:31799',
     apiKey: 'sgm_probe',
     spaceId: 'sp_probe',
-    captureEnabled: true
+    captureEnabled: true,
+    recallEnabled: true,
+    projectId: ''
   }
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }]))
 }
@@ -45,11 +47,11 @@ function makeCtx({ withSettings = true } = {}) {
   const effects = []
   const disposers = []
   let configureCalls = 0
-  let captureHandler = null
+  const handlers = new Map()
   const ctx = {
     fiber: { marker: 'root' },
-    on(_event, handler) {
-      captureHandler = handler
+    on(event, handler) {
+      handlers.set(event, handler)
       return () => {}
     },
     effect(fn, label) {
@@ -85,7 +87,7 @@ function makeCtx({ withSettings = true } = {}) {
       })
     }
   }
-  return { ctx, state: () => ({ registrations, effects, disposers, configureCalls, captureHandler }) }
+  return { ctx, state: () => ({ registrations, effects, disposers, configureCalls, handlers }) }
 }
 
 const work = await mkdtemp(join(tmpdir(), 'sg-mem-apply-'))
@@ -94,15 +96,16 @@ process.env.DSH_HOME = join(work, 'home')
 // #region 1. 装配与工具
 const { ctx, state } = makeCtx()
 apply(ctx, fakeConfig())
-const { registrations, effects, disposers, configureCalls, captureHandler } = state()
+const { registrations, effects, disposers, configureCalls, handlers } = state()
 
 check(name === 'decision', '1a 行 id 是 decision', name)
 check(JSON.stringify(inject) === '["tools"]', '1b 只硬依赖 tools', JSON.stringify(inject))
-check(registrations.length === 11, '1c 共注册 11 个工具（10 记忆 + ask）', `实际 ${registrations.length}`)
+check(registrations.length === 13, '1c 共注册 13 个工具（12 记忆 + ask）', `实际 ${registrations.length}`)
 const registered = registrations.map((item) => item.definition.name)
 check(registered.includes('ask'), '1d 注册了通用 ask')
 check(!registered.includes('dsh_decision_ask') && !registered.includes('dsh_decision_answer'), '1e 旧的决策工具已移除')
-check(registered.filter((tool) => tool.startsWith('memory_')).length === 10, '1f 10 个记忆工具', registered.join(','))
+check(registered.filter((tool) => tool.startsWith('memory_')).length === 12, '1f 12 个记忆工具', registered.join(','))
+check(registered.includes('memory_soul') && registered.includes('memory_soul_write'), '1k 人物画像工具已注册', registered.join(','))
 check(registered.includes('memory_reflect') && !registered.includes('memory_query'), '1g memory_query 已更名 memory_reflect')
 check(JSON.stringify([...registered].sort()) === JSON.stringify([...TOOL_NAMES].sort()), '1h 注册集合与 TOOL_NAMES 一致', registered.join(','))
 check(registrations.every((item) => item.options?.when === undefined), '1i 全部工具没有 when')
@@ -110,17 +113,19 @@ check(registrations.every((item) => item.definition.parameters !== undefined), '
 // #endregion
 
 // #region 2. 捕获与设置页
-check(typeof captureHandler === 'function', '2a 订阅了 session/event（捕获）')
+check(typeof handlers.get('session/event') === 'function', '2a 订阅了 session/event（捕获）')
+check(typeof handlers.get('agent/pre-step') === 'function', '2e 订阅了 agent/pre-step（会话开始召回）')
 check(configureCalls === 1, '2b 关掉自动表单（settings.configure 调用 1 次）', String(configureCalls))
 check(effects.some((label) => typeof label === 'string' && label.includes('capture')), '2c 捕获挂在 effect 上')
-check(effects.filter((label) => typeof label === 'string' && label.includes('tool ')).length === 11, '2d 每个工具一个 effect', String(effects.length))
+check(effects.filter((label) => typeof label === 'string' && label.includes('tool ')).length === 13, '2d 每个工具一个 effect', String(effects.length))
+check(effects.some((label) => typeof label === 'string' && label.includes('recall injection')), '2f 召回注入挂在 effect 上')
 // #endregion
 
 // #region 3. Config
 {
   const fields = Object.keys(Config.dict ?? Config.fields ?? {})
-  const known = ['serverURL', 'apiKey', 'spaceId', 'captureEnabled']
-  check(known.every((field) => fields.includes(field)), '3a Config 四个字段齐全', fields.join(','))
+  const known = ['serverURL', 'apiKey', 'spaceId', 'captureEnabled', 'recallEnabled', 'projectId']
+  check(known.every((field) => fields.includes(field)), '3a Config 六个字段齐全', fields.join(','))
   check(!fields.includes('userId') && !fields.includes('userToken'), '3b 旧身份字段已移除', fields.join(','))
 }
 // #endregion
@@ -135,7 +140,7 @@ check(effects.filter((label) => typeof label === 'string' && label.includes('too
     threw = true
   }
   check(threw === false, '4a 没有 settings 服务时 apply 不抛')
-  check(bare.state().registrations.length === 11, '4b 降级时工具照样注册')
+  check(bare.state().registrations.length === 13, '4b 降级时工具照样注册')
 }
 let disposeThrew = false
 for (const dispose of disposers) {

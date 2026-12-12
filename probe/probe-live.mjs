@@ -9,8 +9,8 @@
  *   SG_MEM_BASE=http://127.0.0.1:31799 SG_MEM_KEY=sgm_... SG_MEM_SPACE=sp_... node probe/probe-live.mjs
  *
  * 覆盖：health / space / write(self) / read / search / overview / list / share /
- *       write(space) / forget / ask(decision solve) / memory_reflect / capture /
- *       鉴权失败映射。
+ *       write(space) / forget / ask(decision solve) / recall(作用域+画像) / reflect /
+ *       人物画像 soul 读写 / capture / 鉴权失败映射。
  */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -69,7 +69,10 @@ const exec = { agent: { session: { id: 'sess-live', header: { cwd: work } } } }
 let selfNote = null
 {
   const title = `探针记忆 ${Date.now()}`
-  const written = await tool('memory_write').execute({ type: 'note', title, content: '探针正文', tags: ['probe'] }, exec)
+  const written = await tool('memory_write').execute({
+    type: 'note', title, content: '探针正文', tags: ['probe'],
+    server: 'probe-host', pwd: work, project_id: 'probe-project'
+  }, exec)
   check(written.ok === true && String(written.uri).startsWith('user/'), '2a write 落个人层', JSON.stringify(written))
   check(written.spaceId === spaceId, '2b write 响应带 spaceId')
   selfNote = written
@@ -77,6 +80,9 @@ let selfNote = null
   const read = await tool('memory_read').execute({ uri: written.uri }, exec)
   check(read.ok === true && String(read.content).includes('探针正文'), '2c read 读回正文', JSON.stringify(read).slice(0, 160))
   check(read.layer === 'self', '2d read 标明个人层')
+  check(read.server === 'probe-host' && read.pwd === work && read.projectId === 'probe-project',
+    '2d2 写作用域 server/pwd/projectId 落 front-matter 并回显',
+    JSON.stringify({ server: read.server, pwd: read.pwd, projectId: read.projectId }))
 
   const search = await tool('memory_search').execute({ query: '探针正文', limit: 5 }, exec)
   check(search.ok === true && search.results.some((item) => item.uri === written.uri), '2e search 命中刚写的条目', JSON.stringify(search).slice(0, 160))
@@ -134,7 +140,35 @@ let shared = null
 }
 // #endregion
 
-// #region 5b. memory_reflect（服务端召回）
+// #region 5b. 人物画像 soul（读写）
+{
+  const empty = await tool('memory_soul').execute({ layer: 'self' }, exec)
+  check(empty.ok === true && empty.soul !== undefined, '5g soul 读返回结构', JSON.stringify(empty).slice(0, 200))
+  check(empty.soul.exists === false || typeof empty.soul.content === 'string', '5h 初次画像为空或已有内容')
+  check(empty.spaceId === spaceId, '5i soul 响应带 spaceId')
+
+  const merged = await tool('memory_soul_write').execute({ content: '语气直接，先给结论。', layer: 'self' }, exec)
+  check(merged.ok === true && merged.merged === true, '5j soul 提交由服务器 agent 合并', JSON.stringify(merged).slice(0, 240))
+  check(merged.spaceId === spaceId && Number(merged.charCount) > 0, '5k 合并后返回字符数', JSON.stringify(merged))
+
+  const after = await tool('memory_soul').execute({ layer: 'self' }, exec)
+  check(after.soul?.exists === true && String(after.soul.content).trim() !== '', '5l 画像已落盘', JSON.stringify(after.soul).slice(0, 160))
+}
+// #endregion
+
+// #region 5c. recall 作用域 + 画像
+{
+  const scoped = await tool('memory_recall').execute({ pwd: work, project_id: 'probe-project', limit: 5 }, exec)
+  check(scoped.ok === true && Array.isArray(scoped.entries), '5m 带作用域召回', JSON.stringify(scoped).slice(0, 160))
+  check(['project_id', 'pwd', 'server', 'global'].includes(scoped.scope?.source), '5n 返回作用域来源', JSON.stringify(scoped.scope))
+  check(scoped.soul?.exists === true, '5o 默认带人物画像', JSON.stringify(scoped.soul)?.slice(0, 120))
+
+  const noSoul = await tool('memory_recall').execute({ query: '探针正文', includeSoul: false, limit: 3 }, exec)
+  check(noSoul.ok === true && noSoul.soul === null, '5p includeSoul:false 不返回画像', JSON.stringify(noSoul.soul))
+}
+// #endregion
+
+// #region 5d. memory_reflect（服务端召回）
 {
   const result = await tool('memory_reflect').execute({ question: '探针正文说了什么？', limit: 4 }, exec)
   check(result.ok === true, '5d reflect 返回 ok', JSON.stringify(result).slice(0, 300))

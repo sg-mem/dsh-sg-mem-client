@@ -5,7 +5,8 @@
  *   1. 从嵌套目录向上找到最近配置；字段规范化（api_key/space，兼容旧 token/user_token）；
  *   2. 配置优先级（工作区 > 全局 > 插件设置）通过真实 HTTP 桩验证；
  *   3. `capture.enabled:false` 时捕获上报被跳过；
- *   4. 坏 JSON / 未知字段降级不抛。
+ *   4. `recall` / `soul` 段（开关、project_id、画像层）规范化与两层合并；
+ *   5. 坏 JSON / 未知字段降级不抛。
  *
  * 跑法：node probe/probe-workspace.mjs
  */
@@ -78,6 +79,18 @@ const ignored = normalizeWorkspaceConfig({ version: 2, memory: { path: '/tmp/x' 
 check(ignored.spaceId === 'sp_2', '1f 旧 space_id 兼容；未知 memory 段忽略', JSON.stringify(ignored))
 const again = loadWorkspaceConfig(nested)
 check(again === loaded, '1g 同一 mtime 命中缓存')
+
+const recallConfig = normalizeWorkspaceConfig({
+  version: 2,
+  recall: { enabled: false, project_id: ' sg-mem ' },
+  soul: { enabled: false, layer: 'space' }
+})
+check(recallConfig.recallEnabled === false, '1h recall.enabled 规范化', JSON.stringify(recallConfig))
+check(recallConfig.projectId === 'sg-mem', '1i project_id 去空白', JSON.stringify(recallConfig))
+check(recallConfig.soulEnabled === false && recallConfig.soulLayer === 'space', '1j soul 段规范化', JSON.stringify(recallConfig))
+check(normalizeWorkspaceConfig({ recall: { projectId: 'camel' } }).projectId === 'camel', '1k 兼容 recall.projectId 驼峰')
+check(normalizeWorkspaceConfig({ soul: { layer: 'team' } }).soulLayer === undefined, '1l 非法画像层忽略')
+check(normalizeWorkspaceConfig({ recall: { enabled: 'yes' } }).recallEnabled === undefined, '1m 非布尔开关忽略')
 
 // 2. 工具请求用工作区覆盖
 const values = { serverURL: 'http://127.0.0.1:9', apiKey: 'sgm_plugin', spaceId: 'sp_plugin', captureEnabled: true }

@@ -1,5 +1,5 @@
 /**
- * 探针：`lib/memory-tools.js`（10 个记忆工具）与 `lib/proxy.js` 的错误映射。
+ * 探针：`lib/memory-tools.js`（12 个记忆工具）与 `lib/proxy.js` 的错误映射。
  *
  * 用真实 node:http 桩服务，验证：
  *   1. 每个工具打到 `/api/v1/...` 的正确路径与入参；
@@ -64,7 +64,11 @@ const server = createServer(async (req, res) => {
   if (req.url === '/api/v1/memory/list') return send({ ok: true, total: 0, entries: [], counts: {}, spaceId })
   if (req.url === '/api/v1/memory/overview') return send({ ok: true, content: '# 总览', spaceId })
   if (req.url === '/api/v1/memory/share') return send({ ok: true, uri: 'public/resources/notes/x-shared.md', spaceId })
-  if (req.url === '/api/v1/memory/recall') return send({ ok: true, mode: 'keyword', entries: [], text: '', total: 0, spaceId })
+  if (req.url === '/api/v1/memory/recall') return send({ ok: true, mode: 'keyword', entries: [], text: '', total: 0, soul: null, spaceId })
+  if (req.url === '/api/v1/memory/soul') return send({ ok: true, soul: { exists: false, layer: 'self', content: '', charCount: 0 }, spaceId })
+  if (req.url === '/api/v1/memory/soul/write') {
+    return send({ ok: true, merged: true, exists: true, layer: 'self', charCount: 12, model: 'stub', spaceId })
+  }
   if (req.url === '/api/v1/decision/solve') {
     return send({ ok: true, id: 'd-1', uri: 'user/u/decisions/d-1.md', selected: 'A', rationale: 'r', spaceId })
   }
@@ -87,7 +91,7 @@ const config = fakeConfig({
 const proxy = createProxy({ config })
 const tools = createMemoryTools({ proxy })
 
-// #region 1. 10 个工具路径 / 请求头 / 入参
+// #region 1. 12 个工具路径 / 请求头 / 入参
 const calls = [
   ['memory_write', { type: 'note', title: '标题', content: '正文', layer: 'space' }, '/api/v1/memory/write'],
   ['memory_read', { uri: 'user/u/resources/notes/x.md' }, '/api/v1/memory/read'],
@@ -98,7 +102,9 @@ const calls = [
   ['memory_overview', {}, '/api/v1/memory/overview'],
   ['memory_share', { uri: 'user/u/resources/notes/x.md' }, '/api/v1/memory/share'],
   ['memory_recall', { query: '部署' }, '/api/v1/memory/recall'],
-  ['memory_reflect', { question: '以前怎么定的' }, '/api/v1/memory/reflect']
+  ['memory_reflect', { question: '以前怎么定的' }, '/api/v1/memory/reflect'],
+  ['memory_soul', { layer: 'self' }, '/api/v1/memory/soul'],
+  ['memory_soul_write', { content: '语气直接', layer: 'self' }, '/api/v1/memory/soul/write']
 ]
 for (const [name, args, path] of calls) {
   const tool = tools.find((item) => item.name === name)
@@ -115,6 +121,29 @@ check(
   seen.find((item) => item.path === '/api/v1/memory/overview')?.body?.layer === undefined,
   '1g overview 不带多余字段'
 )
+
+// 1h 写入作用域字段原样透传（服务端落 front-matter，供 recall 作用域匹配）
+{
+  const tool = tools.find((item) => item.name === 'memory_write')
+  const before = seen.length
+  await tool.execute({ type: 'note', title: '带作用域', server: 'linux-dev', pwd: '/data/ai/sg-mem', project_id: 'sg-mem' })
+  check(seen.length === before + 1, '1h 写作用域条目不额外发请求')
+  const body = seen.at(-1)?.body ?? {}
+  check(body.server === 'linux-dev' && body.pwd === '/data/ai/sg-mem' && body.project_id === 'sg-mem',
+    '1h 写作用域 server/pwd/project_id 透传', JSON.stringify(body))
+}
+
+// 1i recall 自动补 server（本机名），并接受显式 pwd
+{
+  const tool = tools.find((item) => item.name === 'memory_recall')
+  await tool.execute({ query: '部署' }, { agent: { session: { header: { cwd: '/tmp/other-project' } } } })
+  const body = seen.at(-1)?.body ?? {}
+  check(typeof body.server === 'string' && body.server !== '', '1i recall 自动补 server', JSON.stringify(body))
+  check(body.pwd === '/tmp/other-project', '1i recall 自动补会话 cwd 作 pwd', JSON.stringify(body))
+  await tool.execute({ query: '部署', pwd: '/explicit', server: 'other' })
+  const explicit = seen.at(-1)?.body ?? {}
+  check(explicit.pwd === '/explicit' && explicit.server === 'other', '1i 显式作用域不被覆盖', JSON.stringify(explicit))
+}
 // #endregion
 
 // #region 2. 工作区配置覆盖
@@ -123,16 +152,29 @@ check(
   await mkdir(join(project, '.ag-mem'), { recursive: true })
   await writeFile(join(project, '.ag-mem', 'config.json'), JSON.stringify({
     version: 2,
-    server: { url: baseURL, api_key: 'sgm_workspace', space: 'sp_ws' }
+    server: { url: baseURL, api_key: 'sgm_workspace', space: 'sp_ws' },
+    recall: { project_id: 'ws-project' }
   }), 'utf8')
   clearWorkspaceConfigCache()
   const tool = tools.find((item) => item.name === 'memory_search')
   const before = seen.length
-  await tool.execute({ query: 'x' }, { agent: { session: { header: { cwd: project } } } })
+  const exec = { agent: { session: { header: { cwd: project } } } }
+  await tool.execute({ query: 'x' }, exec)
   const hit = seen.at(-1)
   check(seen.length === before + 1, '2a 工作区会话发起一次请求')
   check(hit?.auth === 'Bearer sgm_workspace', '2b 工作区密钥覆盖插件设置', hit?.auth)
   check(hit?.space === 'sp_ws', '2c 工作区空间覆盖插件设置', hit?.space)
+
+  await tools.find((item) => item.name === 'memory_write').execute({ type: 'note', title: 'x' }, exec)
+  check(seen.at(-1)?.body?.project_id === 'ws-project', '2d 写入自动补工作区 project_id', JSON.stringify(seen.at(-1)?.body))
+
+  await tools.find((item) => item.name === 'memory_recall').execute({ query: 'x' }, exec)
+  const recallBody = seen.at(-1)?.body ?? {}
+  check(recallBody.project_id === 'ws-project', '2e 召回自动补工作区 project_id', JSON.stringify(recallBody))
+  check(recallBody.pwd === project, '2f 召回自动补会话 cwd', JSON.stringify(recallBody))
+
+  await tools.find((item) => item.name === 'memory_write').execute({ type: 'note', title: 'x', project_id: 'explicit' }, exec)
+  check(seen.at(-1)?.body?.project_id === 'explicit', '2g 显式 project_id 不被覆盖', JSON.stringify(seen.at(-1)?.body))
 }
 // #endregion
 

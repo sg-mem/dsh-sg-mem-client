@@ -7,8 +7,10 @@
  *   1. 服务地址（`http://127.0.0.1:31799`）
  *   2. API 密钥（`Authorization: Bearer sgm_...`）
  *   3. 空间 ID（`X-SG-MEM-Space`；多空间密钥必填）
- *   4. 对话自动捕获（开关）
- *   5. 测试连接（`GET /health` + `GET /api/v1/space`，显示服务版本与当前空间/身份）
+ *   4. 默认项目标识（写入作用域 / 召回匹配用的 `project_id`）
+ *   5. 对话自动捕获（开关）
+ *   6. 会话开始自动召回（开关）
+ *   7. 测试连接（`GET /health` + `GET /api/v1/space`，显示服务版本与当前空间/身份）
  *
  * 写入走官方通路：`ctx.configForms.get('decision')` → `set(字段, 值)` → 远端
  * `settings.mutate`。`ns` 必须逐字等于 profile 里那行插件的 id（`cordis.patch.yml` 里是
@@ -34,6 +36,10 @@ window.__ModuleLoader__.load({
       spaceHint: 'sp_... 形式的空间标识；密钥只授权 1 个空间时可留空，授权多个空间时必填（否则服务端返回 space_required）。',
       captureLabel: '对话自动捕获',
       captureHint: '开启后每轮结束把本轮 user/assistant 消息脱敏上报到服务端 captures/；项目级可用 .ag-mem/config.json 的 capture.enabled 关闭。',
+      recallLabel: '会话开始自动召回',
+      recallHint: '开启后每个新会话的第一轮调一次 memory/recall，把相关记忆与人物画像注入上下文（不调 LLM）；项目级可用 recall.enabled 关闭。',
+      projectLabel: '默认项目标识',
+      projectHint: '写入作用域与召回匹配用的 project_id（可选）。填了之后，带该标识的记忆会被优先召回；留空 = 不按项目匹配。项目级可用 recall.project_id 覆盖。',
       save: '保存',
       test: '测试连接',
       testing: '测试中…',
@@ -60,6 +66,10 @@ window.__ModuleLoader__.load({
       spaceHint: 'An sp_... id. Leave empty when the key grants exactly one space; required when it grants several (otherwise space_required).',
       captureLabel: 'Auto capture',
       captureHint: 'When on, each finished turn reports its user/assistant messages (redacted server-side) into captures/. Projects can disable it via capture.enabled.',
+      recallLabel: 'Recall at session start',
+      recallHint: 'When on, the first turn of every new session calls memory/recall once and injects relevant memories plus the persona profile (no LLM). Projects can disable it via recall.enabled.',
+      projectLabel: 'Default project id',
+      projectHint: 'project_id used for write scoping and recall matching (optional). Entries carrying it are recalled first; empty means no project matching. Projects can override it via recall.project_id.',
       save: 'Save',
       test: 'Test connection',
       testing: 'Testing…',
@@ -117,6 +127,8 @@ window.__ModuleLoader__.load({
         const [apiKey, setApiKey] = React.useState('')
         const [space, setSpace] = React.useState('')
         const [capture, setCapture] = React.useState(true)
+        const [recall, setRecall] = React.useState(true)
+        const [project, setProject] = React.useState('')
         const [message, setMessage] = React.useState(null)
         const [testing, setTesting] = React.useState(false)
         const [editing, setEditing] = React.useState(false)
@@ -127,7 +139,9 @@ window.__ModuleLoader__.load({
           if (typeof value.apiKey === 'string') setApiKey(value.apiKey)
           if (typeof value.spaceId === 'string') setSpace(value.spaceId)
           if (typeof value.captureEnabled === 'boolean') setCapture(value.captureEnabled)
-        }, [value.serverURL, value.apiKey, value.spaceId, value.captureEnabled, editing])
+          if (typeof value.recallEnabled === 'boolean') setRecall(value.recallEnabled)
+          if (typeof value.projectId === 'string') setProject(value.projectId)
+        }, [value.serverURL, value.apiKey, value.spaceId, value.captureEnabled, value.recallEnabled, value.projectId, editing])
 
         if (snapshot.status === 'loading' || snapshot.status === 'idle') {
           return h('section', { style: { maxWidth: '760px', padding: '8px 0' } },
@@ -221,23 +235,28 @@ window.__ModuleLoader__.load({
         const urlRow = textRow('url', 'urlLabel', 'urlHint', url, setUrl, 'serverURL')
         const keyRow = textRow('apiKey', 'keyLabel', 'keyHint', apiKey, setApiKey, 'apiKey', { type: 'password' })
         const spaceRow = textRow('space', 'spaceLabel', 'spaceHint', space, setSpace, 'spaceId')
+        const projectRow = textRow('project', 'projectLabel', 'projectHint', project, setProject, 'projectId')
 
-        const captureRow = row('capture', t('captureLabel'), t('captureHint'),
+        /** 开关行（勾选即保存，不用再点保存）。 */
+        const toggleRow = (key, labelKey, hintKey, checked, setter, field) => row(key, t(labelKey), t(hintKey),
           h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px' } },
             h('input', {
               type: 'checkbox',
-              checked: capture,
+              checked,
               disabled,
-              'aria-label': t('captureLabel'),
+              'aria-label': t(labelKey),
               onChange: (event) => {
                 const next = event.currentTarget.checked
                 setEditing(true)
-                setCapture(next)
+                setter(next)
                 setMessage(null)
-                void save('captureEnabled', next)
+                void save(field, next)
               }
             }),
-            capture ? t('on') : t('off')))
+            checked ? t('on') : t('off')))
+
+        const captureRow = toggleRow('capture', 'captureLabel', 'captureHint', capture, setCapture, 'captureEnabled')
+        const recallRow = toggleRow('recall', 'recallLabel', 'recallHint', recall, setRecall, 'recallEnabled')
 
         const testRow = row('test', t('test'), t('keyHint'),
           h('button', {
@@ -259,7 +278,9 @@ window.__ModuleLoader__.load({
           urlRow,
           keyRow,
           spaceRow,
+          projectRow,
           captureRow,
+          recallRow,
           testRow,
           feedback)
       }
