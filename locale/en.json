@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Decision library",
-    "description": "Hands a question to a decision agent in a decision-library workspace and returns its conclusion (decided / need_info / pending). The decision session is an ordinary session you can open, read, and interrupt."
+    "title": "Simple memory",
+    "description": "DSH client for sg-mem: 10 memory tools, a generic ask tool (server-side decision), and conversation auto-capture."
   }
 }

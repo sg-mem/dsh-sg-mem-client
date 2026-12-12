@@ -1,23 +1,23 @@
 /**
- * 探针：`lib/memory-tools.js`（7 个记忆工具代理）+ `dsh_decision_answer` 的服务/兜底两条路径。
+ * 探针：`lib/memory-tools.js`（10 个记忆工具）与 `lib/proxy.js` 的错误映射。
  *
  * 用真实 node:http 桩服务，验证：
- *   1. 每个工具打到正确的 REST 路径与入参；
- *   2. 工具输出可 JSON 序列化（无 undefined）；
- *   3. 决策落盘走 `/api/decisions`，服务不可达时本地兜底并带 note。
+ *   1. 每个工具打到 `/api/v1/...` 的正确路径与入参；
+ *   2. 请求头带 `Authorization: Bearer <apiKey>` 与 `X-SG-MEM-Space`；
+ *   3. 工作区 `.ag-mem/config.json` 覆盖地址/密钥/空间；
+ *   4. 401 / space_required / 409 / 空间不符 / 401 业务失败都能翻成可读错误；
+ *   5. 工具输出可 JSON 序列化（无 undefined）。
  *
  * 跑法：node probe/probe-proxy.mjs
  */
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ensureLibrary } from '../lib/library.js'
 import { createMemoryTools } from '../lib/memory-tools.js'
-import { createPendingTable } from '../lib/pending.js'
 import { createProxy } from '../lib/proxy.js'
-import { createTools } from '../lib/tools.js'
+import { clearWorkspaceConfigCache } from '../lib/workspace-config.js'
 
 let passed = 0
 const failures = []
@@ -38,50 +38,67 @@ function check(condition, name, detail) {
 }
 
 /** volatile 配置假件。 */
-function fakeConfig(url) {
-  const values = {
-    memoryPath: '/tmp/mem-probe', libraryPath: '/tmp/mem-probe',
-    memoryServerURL: url, memoryServerToken: 'tkn',
-    captureEnabled: true,
-    sessionTtlHours: 12, defaultTimeoutSeconds: 600, maxPending: 8, maxQuestionBytes: 32768
-  }
+function fakeConfig(values) {
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }]))
 }
 
 const seen = []
 const work = await mkdtemp(join(tmpdir(), 'sg-mem-proxy-'))
 
-/** 桩服务：记录请求，返回固定结构。 */
+/** 桩服务：记录请求，按路径返回契约结构。 */
 const server = createServer(async (req, res) => {
   let body = ''
   for await (const chunk of req) body += chunk
   const payload = body === '' ? null : JSON.parse(body)
-  seen.push({ path: req.url, auth: req.headers.authorization, body: payload })
+  seen.push({
+    path: req.url,
+    auth: req.headers.authorization,
+    space: req.headers['x-sg-mem-space'],
+    body: payload
+  })
   const send = (value, status = 200) => {
     res.writeHead(status, { 'content-type': 'application/json' })
     res.end(JSON.stringify(value))
   }
-  if (req.url === '/api/memory/list') return send({ ok: true, entries: [], total: 0 })
-  if (req.url === '/api/decisions') return send({ ok: true, id: payload?.id ?? 'x', uri: 'decisions/x.md', path: '/tmp/mem-probe/decisions/x.md' })
-  if (req.url === '/health') return send({ ok: true, counts: { note: 1 } })
-  return send({ ok: true, echoed: payload })
+  const spaceId = 'sp_probe'
+  if (req.url === '/api/v1/memory/list') return send({ ok: true, total: 0, entries: [], counts: {}, spaceId })
+  if (req.url === '/api/v1/memory/overview') return send({ ok: true, content: '# 总览', spaceId })
+  if (req.url === '/api/v1/memory/share') return send({ ok: true, uri: 'public/resources/notes/x-shared.md', spaceId })
+  if (req.url === '/api/v1/memory/recall') return send({ ok: true, mode: 'keyword', entries: [], text: '', total: 0, spaceId })
+  if (req.url === '/api/v1/decision/solve') {
+    return send({ ok: true, id: 'd-1', uri: 'user/u/decisions/d-1.md', selected: 'A', rationale: 'r', spaceId })
+  }
+  if (req.url === '/health') return send({ ok: true, version: '0.6.0' })
+  if (req.url === '/api/v1/space') return send({ ok: true, spaceId, space: { spaceId, name: '空间' } })
+  if (req.url === '/api/v1/space-list') return send({ ok: true, spaces: [{ id: spaceId }] })
+  return send({ ok: true, spaceId, echoed: payload })
 })
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const port = server.address().port
-const config = fakeConfig(`http://127.0.0.1:${port}`)
-const proxy = createProxy({ config })
-const tools = createMemoryTools({ config, proxy })
+const baseURL = `http://127.0.0.1:${port}`
 
-// #region 1. 7 个工具路径
+const config = fakeConfig({
+  serverURL: baseURL,
+  apiKey: 'sgm_probe_key',
+  spaceId: 'sp_probe',
+  captureEnabled: true
+})
+const proxy = createProxy({ config })
+const tools = createMemoryTools({ proxy })
+
+// #region 1. 10 个工具路径 / 请求头 / 入参
 const calls = [
-  ['memory_write', { type: 'note', title: '标题', content: '正文' }, '/api/memory/write'],
-  ['memory_read', { uri: 'memories/notes/x.md' }, '/api/memory/read'],
-  ['memory_edit', { uri: 'memories/notes/x.md', old: 'a', new: 'b' }, '/api/memory/edit'],
-  ['memory_search', { query: '关键词' }, '/api/memory/search'],
-  ['memory_list', { limit: 5 }, '/api/memory/list'],
-  ['memory_forget', { uri: 'memories/notes/x.md', confirm: true }, '/api/memory/forget'],
-  ['memory_query', { question: '以前怎么定的' }, '/api/memory/query']
+  ['memory_write', { type: 'note', title: '标题', content: '正文', layer: 'space' }, '/api/v1/memory/write'],
+  ['memory_read', { uri: 'user/u/resources/notes/x.md' }, '/api/v1/memory/read'],
+  ['memory_edit', { uri: 'user/u/resources/notes/x.md', old: 'a', new: 'b' }, '/api/v1/memory/edit'],
+  ['memory_search', { query: '关键词' }, '/api/v1/memory/search'],
+  ['memory_list', { limit: 5 }, '/api/v1/memory/list'],
+  ['memory_forget', { uri: 'user/u/resources/notes/x.md', confirm: true }, '/api/v1/memory/forget'],
+  ['memory_overview', {}, '/api/v1/memory/overview'],
+  ['memory_share', { uri: 'user/u/resources/notes/x.md' }, '/api/v1/memory/share'],
+  ['memory_recall', { query: '部署' }, '/api/v1/memory/recall'],
+  ['memory_reflect', { question: '以前怎么定的' }, '/api/v1/memory/reflect']
 ]
 for (const [name, args, path] of calls) {
   const tool = tools.find((item) => item.name === name)
@@ -90,75 +107,117 @@ for (const [name, args, path] of calls) {
   check(result?.ok === true, `1b ${name} 返回 ok`, JSON.stringify(result).slice(0, 120))
   const hit = seen.find((item) => item.path === path)
   check(hit !== undefined && hit.body !== null, `1c ${name} 打到 ${path}`, JSON.stringify(seen.map((item) => item.path)))
-  check(hit?.auth === 'Bearer tkn', `1d ${name} 带 Bearer`, hit?.auth)
-  check(JSON.stringify(result) !== undefined && !JSON.stringify(result).includes('undefined'), `1e ${name} 输出无损`)
+  check(hit?.auth === 'Bearer sgm_probe_key', `1d ${name} 带 Bearer API key`, hit?.auth)
+  check(hit?.space === 'sp_probe', `1e ${name} 带 X-SG-MEM-Space`, hit?.space)
+  check(!JSON.stringify(result).includes('undefined'), `1f ${name} 输出无损`)
+}
+check(
+  seen.find((item) => item.path === '/api/v1/memory/overview')?.body?.layer === undefined,
+  '1g overview 不带多余字段'
+)
+// #endregion
+
+// #region 2. 工作区配置覆盖
+{
+  const project = join(work, 'proj')
+  await mkdir(join(project, '.ag-mem'), { recursive: true })
+  await writeFile(join(project, '.ag-mem', 'config.json'), JSON.stringify({
+    version: 2,
+    server: { url: baseURL, api_key: 'sgm_workspace', space: 'sp_ws' }
+  }), 'utf8')
+  clearWorkspaceConfigCache()
+  const tool = tools.find((item) => item.name === 'memory_search')
+  const before = seen.length
+  await tool.execute({ query: 'x' }, { agent: { session: { header: { cwd: project } } } })
+  const hit = seen.at(-1)
+  check(seen.length === before + 1, '2a 工作区会话发起一次请求')
+  check(hit?.auth === 'Bearer sgm_workspace', '2b 工作区密钥覆盖插件设置', hit?.auth)
+  check(hit?.space === 'sp_ws', '2c 工作区空间覆盖插件设置', hit?.space)
 }
 // #endregion
 
-// #region 2. 决策落盘：服务成功路径
+// #region 3. 错误映射
 {
-  const pending = createPendingTable()
-  const dir = join(work, 'lib')
-  await ensureLibrary(dir)
-  const agent = { session: { id: 'sess-1', header: { cwd: dir } } }
-  const decisionTools = createTools({
-    config,
-    pending,
-    proxy,
-    sessions: { acquire: async () => ({ ok: false, message: 'probe' }) }
+  const bodies = {
+    '/api/v1/memory/list': { ok: false, error: 'unauthorized', message: '缺少 Authorization: Bearer <API key>' }
+  }
+  const server2 = createServer((req, res) => {
+    const body = bodies[req.url]
+    if (body === undefined) {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: 'not_found', message: '未知路由' }))
+      return
+    }
+    res.writeHead(401, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
   })
-  const registration = pending.add({
-    callId: 'call-1',
-    questionId: 'q-1',
-    decisionSessionId: 'sess-1',
-    question: '用哪个方案？',
-    request: { type: 'single', options: [{ label: 'A' }, { label: 'B' }], decisionId: 'd-1', callerCwd: '/tmp/proj' }
-  })
-  check(registration.ok === true, '2a 待答登记成功')
-  const answer = await decisionTools.answer.execute({
-    status: 'decided',
-    answer: { selected: ['A'] },
-    rationale: 'A 更省事',
-    confidence: 0.8,
-    questionId: 'q-1'
-  }, { agent })
-  check(answer.status === 'decided' && answer.recordPath === '/tmp/mem-probe/decisions/x.md', '2b 服务落盘并回传 path', JSON.stringify(answer))
-  const hit = seen.find((item) => item.path === '/api/decisions')
-  check(hit?.body?.selected?.[0] === 'A' && hit?.body?.options?.length === 2, '2c 决策载荷逐字正确', JSON.stringify(hit?.body))
-}
+  await new Promise((resolve) => server2.listen(0, '127.0.0.1', resolve))
+  const badProxy = createProxy({ config: fakeConfig({ serverURL: `http://127.0.0.1:${server2.address().port}`, apiKey: 'bad', spaceId: 'sp' }) })
+  try {
+    await badProxy.request('/api/v1/memory/list', {})
+    check(false, '3a 401 应当抛错')
+  } catch (error) {
+    check(String(error.message).includes('401') && String(error.message).includes('API 密钥'), '3a 401 翻成可读错误', error.message)
+  }
+  try {
+    await badProxy.request('/api/v1/unknown', {})
+    check(false, '3b 404 应当抛错')
+  } catch (error) {
+    check(String(error.message).includes('404'), '3b 未知路由报 404', error.message)
+  }
+  server2.close()
 
-// #region 3. 决策落盘：服务不可达 → 本地兜底
+  const server3 = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: false, error: 'space_required', message: '该密钥关联多个空间' }))
+  })
+  await new Promise((resolve) => server3.listen(0, '127.0.0.1', resolve))
+  const multiProxy = createProxy({ config: fakeConfig({ serverURL: `http://127.0.0.1:${server3.address().port}`, apiKey: 'k', spaceId: '' }) })
+  try {
+    await multiProxy.request('/api/v1/memory/list', {})
+    check(false, '3c space_required 应当抛错')
+  } catch (error) {
+    check(String(error.message).includes('多个空间') && String(error.message).includes('空间 ID'), '3c space_required 提示填空间', error.message)
+  }
+  server3.close()
+
+  const server4 = createServer((req, res) => {
+    res.writeHead(409, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: false, error: 'space_not_writable', message: '空间归档中' }))
+  })
+  await new Promise((resolve) => server4.listen(0, '127.0.0.1', resolve))
+  const archivedProxy = createProxy({ config: fakeConfig({ serverURL: `http://127.0.0.1:${server4.address().port}`, apiKey: 'k', spaceId: 'sp' }) })
+  try {
+    await archivedProxy.request('/api/v1/memory/list', {})
+    check(false, '3d 409 应当抛错')
+  } catch (error) {
+    check(String(error.message).includes('409') && String(error.message).includes('不可写'), '3d 409 翻成空间不可写', error.message)
+  }
+  server4.close()
+
+  const server5 = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, spaceId: 'sp_other' }))
+  })
+  await new Promise((resolve) => server5.listen(0, '127.0.0.1', resolve))
+  const mismatchProxy = createProxy({ config: fakeConfig({ serverURL: `http://127.0.0.1:${server5.address().port}`, apiKey: 'k', spaceId: 'sp_expected' }) })
+  try {
+    await mismatchProxy.request('/api/v1/memory/list', {})
+    check(false, '3e 空间不符应当抛错')
+  } catch (error) {
+    check(String(error.message).includes('空间不符'), '3e 断言响应 spaceId 与配置一致', error.message)
+  }
+  server5.close()
+}
+// #endregion
+
+// #region 4. 工具侧把异常变成 ok:false
 {
-  const pending = createPendingTable()
-  const dir = join(work, 'offline')
-  await ensureLibrary(dir)
-  const agent = { session: { id: 'sess-2', header: { cwd: dir } } }
-  const deadConfig = fakeConfig('http://127.0.0.1:9')
-  const deadProxy = createProxy({ config: deadConfig, timeoutMs: 2000 })
-  const decisionTools = createTools({
-    config: deadConfig,
-    pending,
-    proxy: deadProxy,
-    sessions: { acquire: async () => ({ ok: false, message: 'probe' }) }
+  const deadTools = createMemoryTools({
+    proxy: createProxy({ config: fakeConfig({ serverURL: 'http://127.0.0.1:9', apiKey: 'k', spaceId: '' }), timeoutMs: 1500 })
   })
-  pending.add({
-    callId: 'call-2',
-    questionId: 'q-2',
-    decisionSessionId: 'sess-2',
-    question: '离线决策',
-    request: { type: 'text', options: [], decisionId: '2026-12-10-offline', callerCwd: '/tmp/proj' }
-  })
-  const answer = await decisionTools.answer.execute({
-    status: 'decided',
-    answer: { text: '照办' },
-    rationale: '离线也要留记录',
-    confidence: 0.5,
-    questionId: 'q-2'
-  }, { agent })
-  check(answer.status === 'decided', '3a 离线仍返回 decided', JSON.stringify(answer))
-  check(String(answer.note ?? '').includes('服务不可达'), '3b 兜底带 note', answer.note)
-  const text = await readFile(join(dir, 'decisions', '2026-12-10-offline.md'), 'utf8')
-  check(text.includes('离线决策') && text.includes('照办'), '3c 本地记录内容完整')
+  const result = await deadTools.find((item) => item.name === 'memory_search').execute({ query: 'x' })
+  check(result?.ok === false && String(result.message).includes('不可达'), '4a 不可达转成 ok:false + 可读原因', JSON.stringify(result))
 }
 // #endregion
 

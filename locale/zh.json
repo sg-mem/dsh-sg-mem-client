@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "简单记忆",
-    "description": "sg-mem 的 DSH 客户端：6 个记忆工具 + 决策会话（先查记忆再分析）+ 对话自动捕获。"
+    "description": "sg-mem 的 DSH 客户端：10 个记忆工具 + 通用 ask（服务端决策）+ 对话自动捕获。"
   }
 }

@@ -5,13 +5,10 @@
  *
  * 配置行（全部**全局**字段；项目级覆盖写在 `<项目>/.ag-mem/config.json`）：
  *   1. 服务地址（`http://127.0.0.1:31799`）
- *   2. 用户 ID（`X-SG-MEM-User-Id`）
- *   3. 用户令牌（`Authorization: Bearer`）
- *   4. 会话过期（小时）
- *   5. 默认等待（秒）
- *   6. 测试连接（`GET /health`，顺带显示服务端回报的记忆库目录）
- *
- * 记忆库目录不在这里配：它由服务端 `--data-dir` 决定，只读显示。
+ *   2. API 密钥（`Authorization: Bearer sgm_...`）
+ *   3. 空间 ID（`X-SG-MEM-Space`；多空间密钥必填）
+ *   4. 对话自动捕获（开关）
+ *   5. 测试连接（`GET /health` + `GET /api/v1/space`，显示服务版本与当前空间/身份）
  *
  * 写入走官方通路：`ctx.configForms.get('decision')` → `set(字段, 值)` → 远端
  * `settings.mutate`。`ns` 必须逐字等于 profile 里那行插件的 id（`cordis.patch.yml` 里是
@@ -28,56 +25,50 @@ window.__ModuleLoader__.load({
 
     const zh = {
       nav: '简单记忆',
-      intro: 'sg-mem 的 DSH 客户端：记忆读写全部代理给后端服务；决策会话按「发起提问的项目」各一条普通会话，能在侧边栏打开、能插话、能打断。这里的修改保存后立即生效。',
+      intro: 'sg-mem 的 DSH 客户端：记忆工具与 ask 都代理到 sg-mem 服务（API 密钥 + 空间）。这里的修改保存后立即生效。',
       urlLabel: '服务地址（全局）',
-      urlHint: 'sg-mem 后端地址，默认 http://127.0.0.1:31799。服务没启动时记忆工具会报「不可达」，决策落盘会本地兜底。项目级地址写在 <项目>/.ag-mem/config.json。',
-      userIdLabel: '用户 ID（全局）',
-      userIdHint: '多用户模式下的用户标识，随请求头发给服务端；与令牌不匹配会被拒（403）。单用户模式留空即可。',
-      tokenLabel: '用户令牌（全局）',
-      tokenHint: '多用户模式必填，与用户 ID 成对；单用户模式填服务端 --token。',
-      libraryLabel: '记忆库（服务端）',
-      libraryHint: '由服务端 --data-dir 决定，客户端只读。测试连接后显示。',
-      ttlLabel: '会话过期（小时）',
-      ttlHint: '同一条决策会话空闲超过这么久，下次提问就新开一条（旧会话不删，仍可查看）。默认 12。',
-      timeoutLabel: '默认等待（秒）',
-      timeoutHint: '宿主等待决策结论多久；到点返回 pending 且不取消决策会话。填 -1 表示不限。默认 600。',
-      pick: '选择目录',
+      urlHint: 'sg-mem 后端地址，默认 http://127.0.0.1:31799。项目级地址写在 <项目>/.ag-mem/config.json。',
+      keyLabel: 'API 密钥（全局）',
+      keyHint: '后台「我的密钥」创建的 sgm_... 密钥；创建时已授权空间。项目级密钥写在 .ag-mem/config.json 的 server.api_key。',
+      spaceLabel: '空间 ID（全局）',
+      spaceHint: 'sp_... 形式的空间标识；密钥只授权 1 个空间时可留空，授权多个空间时必填（否则服务端返回 space_required）。',
+      captureLabel: '对话自动捕获',
+      captureHint: '开启后每轮结束把本轮 user/assistant 消息脱敏上报到服务端 captures/；项目级可用 .ag-mem/config.json 的 capture.enabled 关闭。',
       save: '保存',
       test: '测试连接',
       testing: '测试中…',
       saved: '已保存，立即生效。',
       saveFailed: '保存失败：配置可能刚被别处改过，或该字段不可写。',
-      pickFailed: '选择目录失败：',
-      testOk: '连接成功：{entries} 条记忆，捕获 {lines} 行，向量{vector}。',
+      testOk: '连接成功：服务 v{version}；空间 {space}（{spaceId}）；用户 {user} / 角色 {role} / 记忆范围 {access}。',
+      testOkNoSpace: '连接成功：服务 v{version}；但当前密钥没有解析到空间（{message}）。',
+      on: '开启',
+      off: '关闭',
       testFailed: '连接失败：',
-      unavailable: '简单记忆设置当前不可用（可能加载中或本 profile 不允许改配置）。',
+      unavailable: '简单记忆设置当前不可用（可能加载中，或本 profile 不允许改配置）。',
       readOnly: '当前 profile 不允许改配置，只能查看。',
       loading: '正在读取配置…'
     }
 
     const en = {
       nav: 'Simple memory',
-      intro: 'DSH client for sg-mem: memory tools proxy the backend; decision sessions are ordinary sessions per project — open, interject, or stop them from the sidebar. Changes here apply immediately.',
+      intro: 'DSH client for sg-mem: memory tools and ask proxy to the sg-mem service (API key + space). Changes here apply immediately.',
       urlLabel: 'Service URL (global)',
       urlHint: 'sg-mem backend address, default http://127.0.0.1:31799. Project-level overrides go in <project>/.ag-mem/config.json.',
-      userIdLabel: 'User ID (global)',
-      userIdHint: 'Multi-user identity sent as a request header; a mismatch with the token is rejected (403). Leave empty in single-user mode.',
-      tokenLabel: 'User token (global)',
-      tokenHint: 'Required in multi-user mode, paired with the user ID; in single-user mode use the server --token.',
-      libraryLabel: 'Library (server)',
-      libraryHint: 'Decided by the server --data-dir; read-only here. Shown after a connection test.',
-      ttlLabel: 'Session expiry (hours)',
-      ttlHint: 'A decision session idle longer than this starts fresh on the next question (the old session is kept and remains readable). Default 12.',
-      timeoutLabel: 'Default wait (seconds)',
-      timeoutHint: 'How long the asking agent waits; on expiry it gets pending and the decision session is not cancelled. -1 means no limit. Default 600.',
-      pick: 'Choose directory',
+      keyLabel: 'API key (global)',
+      keyHint: 'An sgm_... key created in the admin console; the space grants are baked into the key. Project override: server.api_key.',
+      spaceLabel: 'Space ID (global)',
+      spaceHint: 'An sp_... id. Leave empty when the key grants exactly one space; required when it grants several (otherwise space_required).',
+      captureLabel: 'Auto capture',
+      captureHint: 'When on, each finished turn reports its user/assistant messages (redacted server-side) into captures/. Projects can disable it via capture.enabled.',
       save: 'Save',
       test: 'Test connection',
       testing: 'Testing…',
       saved: 'Saved. Applied immediately.',
       saveFailed: 'Save failed: the configuration may have changed elsewhere, or the field is not writable.',
-      pickFailed: 'Directory picker failed: ',
-      testOk: 'Connected: {entries} memories, {lines} captured lines, vectors {vector}.',
+      testOk: 'Connected: service v{version}; space {space} ({spaceId}); user {user} / role {role} / memory scope {access}.',
+      testOkNoSpace: 'Connected: service v{version}; but the key resolved no space ({message}).',
+      on: 'On',
+      off: 'Off',
       testFailed: 'Connection failed: ',
       unavailable: 'Simple memory settings are unavailable (still loading, or this profile does not allow configuration edits).',
       readOnly: 'This profile does not allow configuration edits; viewing only.',
@@ -90,7 +81,7 @@ window.__ModuleLoader__.load({
     const inputStyle = { padding: '6px 8px', borderRadius: '6px', border: '1px solid var(--dsh-border, rgba(128,128,128,0.4))', background: 'transparent', color: 'inherit', fontSize: '13px' }
     const buttonStyle = { padding: '5px 12px', borderRadius: '6px', border: '1px solid var(--dsh-border, rgba(128,128,128,0.4))', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: '13px' }
 
-    const inject = ['slots', 'locale', 'remote', 'remote.directoryPicker', 'configForms']
+    const inject = ['slots', 'locale', 'configForms']
 
     function apply(ctx) {
       const t = ctx.locale.bind(NS)
@@ -123,11 +114,9 @@ window.__ModuleLoader__.load({
         const value = snapshot.value ?? {}
 
         const [url, setUrl] = React.useState('')
-        const [userId, setUserId] = React.useState('')
-        const [token, setToken] = React.useState('')
-        const [library, setLibrary] = React.useState('')
-        const [ttl, setTtl] = React.useState('')
-        const [timeout, setTimeoutSec] = React.useState('')
+        const [apiKey, setApiKey] = React.useState('')
+        const [space, setSpace] = React.useState('')
+        const [capture, setCapture] = React.useState(true)
         const [message, setMessage] = React.useState(null)
         const [testing, setTesting] = React.useState(false)
         const [editing, setEditing] = React.useState(false)
@@ -135,11 +124,10 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
           if (editing) return
           if (typeof value.serverURL === 'string') setUrl(value.serverURL)
-          if (typeof value.userId === 'string') setUserId(value.userId)
-          if (typeof value.userToken === 'string') setToken(value.userToken)
-          if (value.sessionTtlHours !== undefined) setTtl(String(value.sessionTtlHours))
-          if (value.defaultTimeoutSeconds !== undefined) setTimeoutSec(String(value.defaultTimeoutSeconds))
-        }, [value.serverURL, value.userId, value.userToken, value.sessionTtlHours, value.defaultTimeoutSeconds, editing])
+          if (typeof value.apiKey === 'string') setApiKey(value.apiKey)
+          if (typeof value.spaceId === 'string') setSpace(value.spaceId)
+          if (typeof value.captureEnabled === 'boolean') setCapture(value.captureEnabled)
+        }, [value.serverURL, value.apiKey, value.spaceId, value.captureEnabled, editing])
 
         if (snapshot.status === 'loading' || snapshot.status === 'idle') {
           return h('section', { style: { maxWidth: '760px', padding: '8px 0' } },
@@ -160,23 +148,39 @@ window.__ModuleLoader__.load({
           setMessage(ok ? { kind: 'ok', text: t('saved') } : { kind: 'error', text: t('saveFailed') })
         }
 
-        /** 测试连接：直接 GET /health（服务对 /health 开了 CORS）。 */
+        /** 测试连接：GET /health 取版本，再用密钥探当前空间。 */
         const testConnection = async () => {
           setTesting(true)
           setMessage(null)
           const base = (url.trim() === '' ? 'http://127.0.0.1:31799' : url.trim()).replace(/\/+$/u, '')
+          const headers = {}
+          if (apiKey.trim() !== '') headers.authorization = `Bearer ${apiKey.trim()}`
+          if (space.trim() !== '') headers['x-sg-mem-space'] = space.trim()
           try {
-            const headers = {}
-            if (token.trim() !== '') headers.authorization = `Bearer ${token.trim()}`
-            if (userId.trim() !== '') headers['x-sg-mem-user-id'] = userId.trim()
-            const response = await fetch(`${base}/health`, { method: 'GET', headers })
-            const body = await response.json()
-            if (!response.ok) throw new Error(`HTTP ${response.status}`)
-            if (typeof body.dataDir === 'string') setLibrary(body.dataDir)
-            const entries = body.counts ? Object.values(body.counts).reduce((sum, item) => sum + Number(item ?? 0), 0) : 0
-            const lines = body.capture?.lines ?? 0
-            const vector = body.embedding?.ready ? '已连接' : body.embedding?.enabled ? '未就绪' : '关闭'
-            setMessage({ kind: 'ok', text: t('testOk').replace('{entries}', String(entries)).replace('{lines}', String(lines)).replace('{vector}', vector) })
+            const healthResponse = await fetch(`${base}/health`, { method: 'GET' })
+            const health = await healthResponse.json()
+            if (!healthResponse.ok) throw new Error(`HTTP ${healthResponse.status}`)
+            const version = typeof health.version === 'string' ? health.version : '?'
+            const spaceResponse = await fetch(`${base}/api/v1/space`, { method: 'GET', headers })
+            const body = await spaceResponse.json()
+            if (!spaceResponse.ok || body.ok === false) {
+              const reason = typeof body.message === 'string' && body.message !== ''
+                ? body.message
+                : typeof body.error === 'string' ? body.error : `HTTP ${spaceResponse.status}`
+              setMessage({ kind: 'error', text: t('testOkNoSpace').replace('{version}', version).replace('{message}', reason) })
+              return
+            }
+            const current = body.space ?? {}
+            setMessage({
+              kind: 'ok',
+              text: t('testOk')
+                .replace('{version}', version)
+                .replace('{space}', String(current.spaceName ?? '—'))
+                .replace('{spaceId}', String(current.spaceId ?? body.spaceId ?? '—'))
+                .replace('{user}', String(current.name ?? '—'))
+                .replace('{role}', String(current.role ?? '—'))
+                .replace('{access}', String(current.memoryAccess ?? '—'))
+            })
           } catch (error) {
             setMessage({ kind: 'error', text: `${t('testFailed')}${error instanceof Error ? error.message : String(error)}` })
           } finally {
@@ -189,114 +193,53 @@ window.__ModuleLoader__.load({
           h('div', { style: hintStyle }, hint),
           control)
 
-        const urlRow = row('url', t('urlLabel'), t('urlHint'),
+        const textRow = (key, labelKey, hintKey, current, setter, field, inputProps = {}) => row(
+          key,
+          t(labelKey),
+          t(hintKey),
           h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
             h('input', {
-              value: url,
+              value: current,
               disabled,
-              'aria-label': t('urlLabel'),
+              'aria-label': t(labelKey),
               onChange: (event) => {
                 setEditing(true)
-                setUrl(event.currentTarget.value)
+                setter(event.currentTarget.value)
                 setMessage(null)
               },
-              style: { ...inputStyle, flex: '1 1 240px', minWidth: '200px' }
+              style: { ...inputStyle, flex: '1 1 240px', minWidth: '200px' },
+              ...inputProps
             }),
             h('button', {
               type: 'button',
               disabled,
-              onClick: () => save('serverURL', url),
+              onClick: () => save(field, current),
               style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
-            }, t('save'))))
+            }, t('save')))
+        )
 
-        const userIdRow = row('userId', t('userIdLabel'), t('userIdHint'),
-          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
+        const urlRow = textRow('url', 'urlLabel', 'urlHint', url, setUrl, 'serverURL')
+        const keyRow = textRow('apiKey', 'keyLabel', 'keyHint', apiKey, setApiKey, 'apiKey', { type: 'password' })
+        const spaceRow = textRow('space', 'spaceLabel', 'spaceHint', space, setSpace, 'spaceId')
+
+        const captureRow = row('capture', t('captureLabel'), t('captureHint'),
+          h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px' } },
             h('input', {
-              value: userId,
+              type: 'checkbox',
+              checked: capture,
               disabled,
-              'aria-label': t('userIdLabel'),
+              'aria-label': t('captureLabel'),
               onChange: (event) => {
+                const next = event.currentTarget.checked
                 setEditing(true)
-                setUserId(event.currentTarget.value)
+                setCapture(next)
                 setMessage(null)
-              },
-              style: { ...inputStyle, flex: '1 1 240px', minWidth: '200px' }
+                void save('captureEnabled', next)
+              }
             }),
-            h('button', {
-              type: 'button',
-              disabled,
-              onClick: () => save('userId', userId),
-              style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
-            }, t('save'))))
+            capture ? t('on') : t('off')))
 
-        const tokenRow = row('token', t('tokenLabel'), t('tokenHint'),
-          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
-            h('input', {
-              value: token,
-              disabled,
-              type: 'password',
-              'aria-label': t('tokenLabel'),
-              onChange: (event) => {
-                setEditing(true)
-                setToken(event.currentTarget.value)
-                setMessage(null)
-              },
-              style: { ...inputStyle, flex: '1 1 240px', minWidth: '200px' }
-            }),
-            h('button', {
-              type: 'button',
-              disabled,
-              onClick: () => save('userToken', token),
-              style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
-            }, t('save'))))
-
-        const ttlRow = row('ttl', t('ttlLabel'), t('ttlHint'),
-          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-            h('input', {
-              type: 'number',
-              min: 1,
-              value: ttl,
-              disabled,
-              'aria-label': t('ttlLabel'),
-              onChange: (event) => {
-                setEditing(true)
-                setTtl(event.currentTarget.value)
-                setMessage(null)
-              },
-              style: { ...inputStyle, width: '110px' }
-            }),
-            h('button', {
-              type: 'button',
-              disabled,
-              onClick: () => save('sessionTtlHours', Number(ttl)),
-              style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
-            }, t('save'))))
-
-        const timeoutRow = row('timeout', t('timeoutLabel'), t('timeoutHint'),
-          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-            h('input', {
-              type: 'number',
-              value: timeout,
-              disabled,
-              'aria-label': t('timeoutLabel'),
-              onChange: (event) => {
-                setEditing(true)
-                setTimeoutSec(event.currentTarget.value)
-                setMessage(null)
-              },
-              style: { ...inputStyle, width: '110px' }
-            }),
-            h('button', {
-              type: 'button',
-              disabled,
-              onClick: () => save('defaultTimeoutSeconds', Number(timeout)),
-              style: { ...buttonStyle, opacity: disabled ? 0.5 : 1 }
-            }, t('save'))))
-
-        const libraryRow = row('library', t('libraryLabel'), t('libraryHint'),
-          h('code', { style: { ...inputStyle, display: 'block', minHeight: '18px' } }, library === '' ? '—' : library))
-
-        const testRow = row('test', t('test'), t('urlHint'),
+        const testRow = row('test', t('test'), t('keyHint'),
           h('button', {
             type: 'button',
             disabled: disabled || testing,
@@ -314,11 +257,9 @@ window.__ModuleLoader__.load({
           h('p', { style: { ...hintStyle, marginBottom: '10px' } }, t('intro')),
           notice,
           urlRow,
-          userIdRow,
-          tokenRow,
-          libraryRow,
-          ttlRow,
-          timeoutRow,
+          keyRow,
+          spaceRow,
+          captureRow,
           testRow,
           feedback)
       }

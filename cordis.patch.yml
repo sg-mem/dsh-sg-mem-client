@@ -1,9 +1,9 @@
 # 简单记忆（@dongasai/dsh-sg-mem-client）
 #
-# 宿主层一行插件：注册 7 个记忆工具 + 2 个决策工具
-#   - dsh_decision_ask    宿主任何会话可用；调用方 cwd 落在决策库时不可见（递归护栏）
-#   - dsh_decision_answer 仅调用方 cwd 落在决策库时可见
-# 并在记忆库目录里开/复用普通会话，浏览器半边是「设置 → 简单记忆」一页。
+# 宿主层一行插件：注册 10 个记忆工具 + 1 个通用 ask + 对话自动捕获。
+#   - memory_*  全部会话可用；服务端按 API 密钥的空间授权判可见范围
+#   - ask       服务器端决策（检索记忆 + LLM 选结论 + 落库），客户端只做代理
+# 浏览器半边是「设置 → 简单记忆」一页。
 #
 # 配置只放**全局**字段；项目级覆盖写在该项目的 .ag-mem/config.json。
 #
@@ -12,8 +12,9 @@
     - id: decision
       name: '@dongasai/dsh-sg-mem-client'
       config:
-        # 服务地址与身份（记忆库目录由服务端 --data-dir 决定，这里不配）。
+        # 服务地址；API 密钥在「设置 → 简单记忆」里填（后台「我的密钥」创建）。
         serverURL: http://127.0.0.1:31799
-        userId: dongasai-2c4611
-        userToken: ''
+        apiKey: ''
+        # 多空间密钥必填；单空间密钥可留空。
+        spaceId: ''
         captureEnabled: true

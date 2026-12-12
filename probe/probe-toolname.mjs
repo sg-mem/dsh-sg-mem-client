@@ -1,5 +1,5 @@
 /**
- * 探针：工具名能否用中文？
+ * 探针：工具名注册链（ask / memory_reflect / 中文名历史探针）。
  *
  * 起一条真 Cordis Context，挂 dsh-system-prompt + dsh-tools，
  * 验证 register / schemas 两条路径对 CJK 名字的态度。
@@ -15,7 +15,7 @@ const prompt = new SystemPrompt(ctx, {})
 const tools = new ToolsService(ctx, {})
 
 const results = []
-for (const name of ['提问', '回答', 'dsh_decision_ask']) {
+for (const name of ['ask', 'memory_reflect', 'memory_recall', 'memory_overview', '提问']) {
   try {
     const def = defineTool({
       name,

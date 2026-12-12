@@ -2,31 +2,23 @@
  * 探针：`apply()` 装配（假 ctx，不启动 Host）。
  *
  * 覆盖：
- *   1. 两个工具都注册了，且带 `when`
- *   2. `when` 在真实注册选项上仍是「库外看得见提问 / 库内看得见回答」
- *   3. `settings.configure({auto:false})` 被调用（关掉自动表单，用自绘页）
- *   4. 记忆库目录由服务端 /health 下发并被记住（决策会话 cwd 用它）
- *   5. 卸载 effect 会调用各会话管理器与工具的 disposer（不抛）
+ *   1. 注册 10 个记忆工具 + 1 个 ask，全部不带 `when`（服务端按空间授权判可见范围）；
+ *   2. 注册对话捕获处理器（订阅 session/event）；
+ *   3. `settings.configure({auto:false})` 被调用（关掉自动表单，用自绘页）；
+ *   4. 没有 settings 服务时降级不抛；
+ *   5. 卸载 disposer 不抛；Config 字段与行 id 正确。
  *
  * 跑法：node probe/probe-apply.mjs
  */
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { apply } from '../index.js'
-import { resetLibraryDirCache, syncLibraryDir } from '../lib/library-dir.js'
+import { apply, Config, inject, name, TOOL_NAMES } from '../index.js'
 
 let passed = 0
 const failures = []
 
-/**
- * 断言。
- * @param {boolean} condition - 是否成立。
- * @param {string} name - 断言名。
- * @param {string } [detail] - 细节。
- */
 function check(condition, name, detail) {
   if (condition) {
     passed += 1
@@ -37,125 +29,114 @@ function check(condition, name, detail) {
 }
 
 /** volatile 配置假件。 */
-function fakeConfig(libraryPath, serverURL) {
+function fakeConfig() {
   const values = {
-    serverURL,
-    userId: '',
-    userToken: '',
-    captureEnabled: true,
-    sessionTtlHours: 12,
-    defaultTimeoutSeconds: 600,
-    maxPending: 8,
-    maxQuestionBytes: 32768
+    serverURL: 'http://127.0.0.1:31799',
+    apiKey: 'sgm_probe',
+    spaceId: 'sp_probe',
+    captureEnabled: true
   }
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }]))
 }
 
-const work = await mkdtemp(join(tmpdir(), 'dsh-decision-apply-'))
-const library = join(work, 'library')
-const home = join(work, 'home')
-process.env.DSH_HOME = home
-
-const registrations = []
-const effects = []
-let configureCalls = 0
-const disposers = []
-
-let captureHandler = null
-const ctx = {
-  fiber: { marker: 'root' },
-  on(_event, handler) {
-    captureHandler = handler
-    return () => {}
-  },
-  effect(fn, label) {
-    const result = typeof fn === 'function' ? fn() : undefined
-    effects.push(label)
-    const dispose = typeof result === 'function' ? result : () => {}
-    disposers.push(dispose)
-    return dispose
-  },
-  get() {
-    return undefined
-  },
-  tools: {
-    register(definition, options) {
-      registrations.push({ definition, options })
+/** 造一个假 ctx；`withSettings:false` 时不提供 settings 服务。 */
+function makeCtx({ withSettings = true } = {}) {
+  const registrations = []
+  const effects = []
+  const disposers = []
+  let configureCalls = 0
+  let captureHandler = null
+  const ctx = {
+    fiber: { marker: 'root' },
+    on(_event, handler) {
+      captureHandler = handler
       return () => {}
-    }
-  },
-  agents: {},
-  workspaceRegistry: { create: async () => undefined },
-  inject(_deps, callback) {
-    const child = {
-      effect(fn) {
-        const dispose = typeof fn === 'function' ? fn() : undefined
-        if (typeof dispose === 'function') disposers.push(dispose)
+    },
+    effect(fn, label) {
+      const result = typeof fn === 'function' ? fn() : undefined
+      effects.push(label)
+      const dispose = typeof result === 'function' ? result : () => {}
+      disposers.push(dispose)
+      return dispose
+    },
+    get() {
+      return undefined
+    },
+    tools: {
+      register(definition, options) {
+        registrations.push({ definition, options })
         return () => {}
-      },
-      settings: {
-        configure(presentation, owner) {
-          configureCalls += 1
-          return () => {}
-        }
       }
+    },
+    inject(_deps, callback) {
+      if (!withSettings) return
+      callback({
+        effect(fn) {
+          const dispose = typeof fn === 'function' ? fn() : undefined
+          if (typeof dispose === 'function') disposers.push(dispose)
+          return () => {}
+        },
+        settings: {
+          configure() {
+            configureCalls += 1
+            return () => {}
+          }
+        }
+      })
     }
-    callback(child)
   }
+  return { ctx, state: () => ({ registrations, effects, disposers, configureCalls, captureHandler }) }
 }
 
-// 记忆库目录由服务端 /health 下发：本地桩服务回报 library，插件据此确定决策会话 cwd。
-const stub = createServer((request, response) => {
-  response.writeHead(200, { 'content-type': 'application/json' })
-  response.end(JSON.stringify({ ok: true, version: '0.3.0', dataDir: library, counts: {} }))
-})
-await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve))
-const stubURL = `http://127.0.0.1:${stub.address().port}`
+const work = await mkdtemp(join(tmpdir(), 'sg-mem-apply-'))
+process.env.DSH_HOME = join(work, 'home')
 
-apply(ctx, fakeConfig(library, stubURL))
+// #region 1. 装配与工具
+const { ctx, state } = makeCtx()
+apply(ctx, fakeConfig())
+const { registrations, effects, disposers, configureCalls, captureHandler } = state()
 
-// 解析是异步的：等库目录被记住
-for (let attempt = 0; attempt < 100; attempt += 1) {
-  if (syncLibraryDir({ DSH_HOME: home }) === library) break
-  await new Promise((resolve) => setTimeout(resolve, 20))
+check(name === 'decision', '1a 行 id 是 decision', name)
+check(JSON.stringify(inject) === '["tools"]', '1b 只硬依赖 tools', JSON.stringify(inject))
+check(registrations.length === 11, '1c 共注册 11 个工具（10 记忆 + ask）', `实际 ${registrations.length}`)
+const registered = registrations.map((item) => item.definition.name)
+check(registered.includes('ask'), '1d 注册了通用 ask')
+check(!registered.includes('dsh_decision_ask') && !registered.includes('dsh_decision_answer'), '1e 旧的决策工具已移除')
+check(registered.filter((tool) => tool.startsWith('memory_')).length === 10, '1f 10 个记忆工具', registered.join(','))
+check(registered.includes('memory_reflect') && !registered.includes('memory_query'), '1g memory_query 已更名 memory_reflect')
+check(JSON.stringify([...registered].sort()) === JSON.stringify([...TOOL_NAMES].sort()), '1h 注册集合与 TOOL_NAMES 一致', registered.join(','))
+check(registrations.every((item) => item.options?.when === undefined), '1i 全部工具没有 when')
+check(registrations.every((item) => item.definition.parameters !== undefined), '1j 每个工具都有参数 schema')
+// #endregion
+
+// #region 2. 捕获与设置页
+check(typeof captureHandler === 'function', '2a 订阅了 session/event（捕获）')
+check(configureCalls === 1, '2b 关掉自动表单（settings.configure 调用 1 次）', String(configureCalls))
+check(effects.some((label) => typeof label === 'string' && label.includes('capture')), '2c 捕获挂在 effect 上')
+check(effects.filter((label) => typeof label === 'string' && label.includes('tool ')).length === 11, '2d 每个工具一个 effect', String(effects.length))
+// #endregion
+
+// #region 3. Config
+{
+  const fields = Object.keys(Config.dict ?? Config.fields ?? {})
+  const known = ['serverURL', 'apiKey', 'spaceId', 'captureEnabled']
+  check(known.every((field) => fields.includes(field)), '3a Config 四个字段齐全', fields.join(','))
+  check(!fields.includes('userId') && !fields.includes('userToken'), '3b 旧身份字段已移除', fields.join(','))
 }
+// #endregion
 
-const askEntry = registrations.find((item) => item.definition.name === 'dsh_decision_ask')
-const answerEntry = registrations.find((item) => item.definition.name === 'dsh_decision_answer')
-check(registrations.length === 9, '1a 共注册 9 个工具（7 记忆 + 2 决策）', `实际 ${registrations.length}`)
-const memoryTools = registrations.filter((item) => item.definition.name.startsWith('memory_')).map((item) => item.definition.name)
-check(memoryTools.length === 7, '1a2 注册了 7 个记忆工具', memoryTools.join(','))
-check(registrations.filter((item) => item.definition.name.startsWith('memory_')).every((item) => item.options?.when === undefined), '1a3 记忆工具没有 when（全可见）')
-check(typeof captureHandler === 'function', '1a4 注册了对话捕获处理器')
-check(askEntry !== undefined, '1b 注册了 dsh_decision_ask')
-check(answerEntry !== undefined, '1c 注册了 dsh_decision_answer')
-check(typeof askEntry?.options?.when === 'function', '1d 提问带 when')
-check(typeof answerEntry?.options?.when === 'function', '1e 回答带 when')
-
-const inside = { agent: { session: { header: { cwd: library } } } }
-const outside = { agent: { session: { header: { cwd: work } } } }
-check(askEntry.options.when(outside) === true, '2a 库外看得到提问')
-check(answerEntry.options.when(outside) === false, '2b 库外看不到回答')
-check(askEntry.options.when(inside) === false, '2c 库内看不到提问（递归护栏）')
-check(answerEntry.options.when(inside) === true, '2d 库内看得到回答')
-check(askEntry.options.when({}) === true, '2e 没有 agent 时 when 不抛（按库外处理）')
-
-check(configureCalls === 1, '3a 关掉自动表单（settings.configure 调用 1 次）', String(configureCalls))
-check(effects.some((label) => typeof label === 'string' && label.includes('dsh_decision_ask')), '3b 提问注册挂在自己的 effect 上')
-check(effects.some((label) => typeof label === 'string' && label.includes('capture')), '3d 捕获挂在 effect 上')
-check(effects.some((label) => typeof label === 'string' && label.includes('dsh_decision_answer')), '3c 回答注册挂在自己的 effect 上')
-
-let dirReady = false
-try {
-  dirReady = (await stat(library)).isDirectory()
-} catch {
-  dirReady = false
+// #region 4. 降级与卸载
+{
+  const bare = makeCtx({ withSettings: false })
+  let threw = false
+  try {
+    apply(bare.ctx, fakeConfig())
+  } catch {
+    threw = true
+  }
+  check(threw === false, '4a 没有 settings 服务时 apply 不抛')
+  check(bare.state().registrations.length === 11, '4b 降级时工具照样注册')
 }
-check(dirReady, '4a 服务端下发的记忆库目录已建好（决策会话 cwd）')
-check(syncLibraryDir({ DSH_HOME: home }) === library, '4b 目录来源是 /health.dataDir', String(syncLibraryDir({ DSH_HOME: home })))
-const cache = JSON.parse(await readFile(join(home, 'state', 'sg-mem', 'library-dir.json'), 'utf8'))
-check(cache.path === library, '4c 目录写进了磁盘缓存（重启后谓词可用）', JSON.stringify(cache))
-
 let disposeThrew = false
 for (const dispose of disposers) {
   try {
@@ -164,9 +145,9 @@ for (const dispose of disposers) {
     disposeThrew = true
   }
 }
-check(disposeThrew === false, '5a 卸载 disposer 全部不抛')
+check(disposeThrew === false, '4c 卸载 disposer 全部不抛')
+// #endregion
 
-stub.close()
 await rm(work, { recursive: true, force: true })
 
 console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`)
