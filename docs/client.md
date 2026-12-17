@@ -1,4 +1,4 @@
-# sg-mem DSH 客户端：工具与实现（v0.7 · 契约 0.6.0）
+# sg-mem DSH 客户端：工具与实现（v0.8 · 契约 0.6.0）
 
 > 本文只讲 **DSH 侧**（本仓库根：`index.js` / `client.js` / `lib/`）：注册哪些工具、
 > 每个工具怎么工作、鉴权与空间怎么选、错误怎么翻、会话开始怎么召回、设置页有哪些字段、探针怎么验。
@@ -332,6 +332,7 @@ POST /api/sg-mem/workspace
 - 新增：`ask`（通用工具，转服务端 `decision/solve`）；
 - v0.4 新增：`memory_soul` / `memory_soul_write`、写入作用域字段（`server/pwd/project_id`）、
   `memory_recall` 的作用域与画像参数、会话开始自动召回注入、设置页的项目标识与召回开关。
+- v0.8 兼容 DSH 0.3.x：`engines.dsh` 放宽为 `^0.3.0-rc.2`；功能与 v0.7 相同。
 - v0.7 会话开始召回拆成三块独立请求/注入：`memory_recall` 只返回记忆（固定 `includeSoul:false` /
   `includeSkills:false`），人物画像走 `/api/v1/memory/soul`，技能摘要走 `/api/v1/skills/search|list`；
   新增插件开关 `soulEnabled`，全局面板三个独立开关（记忆召回 / 画像注入 / 技能摘要）。
