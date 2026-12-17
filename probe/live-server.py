@@ -24,12 +24,12 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SERVER_DIR = os.environ.get("SG_MEM_SERVER_DIR", "/data/ai/sg-mem/sg-mem-server")
-sys.path.insert(0, os.path.join(SERVER_DIR, "server"))
+sys.path.insert(0, SERVER_DIR)
 
-import registry  # noqa: E402
-import setup  # noqa: E402
+from server.app import create_app  # noqa: E402
+from server.repositories import registry  # noqa: E402
+from server.services import setup  # noqa: E402
 import uvicorn  # noqa: E402
-from app import create_app  # noqa: E402
 
 
 class StubLLM(BaseHTTPRequestHandler):

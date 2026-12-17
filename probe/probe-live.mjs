@@ -4,7 +4,7 @@
  * 不自己起服务：由 `probe/live-server.py` 起临时实例并注入环境变量。
  *
  * 跑法：
- *   node probe/live-server.py        # 起桩服务 + 跑本探针 + 关掉
+ *   python3 probe/live-server.py     # 起桩服务 + 跑本探针 + 关掉（用服务端 venv 的 python3）
  * 或手动：
  *   SG_MEM_BASE=http://127.0.0.1:31799 SG_MEM_KEY=sgm_... SG_MEM_SPACE=sp_... node probe/probe-live.mjs
  *
@@ -73,7 +73,7 @@ let selfNote = null
     type: 'note', title, content: '探针正文', tags: ['probe'],
     server: 'probe-host', pwd: work, project_id: 'probe-project'
   }, exec)
-  check(written.ok === true && String(written.uri).startsWith('user/'), '2a write 落个人层', JSON.stringify(written))
+  check(written.ok === true && String(written.uri).startsWith('users/'), '2a write 落个人层', JSON.stringify(written))
   check(written.spaceId === spaceId, '2b write 响应带 spaceId')
   selfNote = written
 
@@ -161,10 +161,13 @@ let shared = null
   const scoped = await tool('memory_recall').execute({ pwd: work, project_id: 'probe-project', limit: 5 }, exec)
   check(scoped.ok === true && Array.isArray(scoped.entries), '5m 带作用域召回', JSON.stringify(scoped).slice(0, 160))
   check(['project_id', 'pwd', 'server', 'global'].includes(scoped.scope?.source), '5n 返回作用域来源', JSON.stringify(scoped.scope))
-  check(scoped.soul?.exists === true, '5o 默认带人物画像', JSON.stringify(scoped.soul)?.slice(0, 120))
+  check(scoped.soul === null, '5o memory_recall 不返回人物画像（soul:null）', JSON.stringify(scoped.soul))
+  check(scoped.skills === undefined && scoped.skillText === undefined,
+    '5o2 memory_recall 不返回技能摘要', JSON.stringify({ skills: scoped.skills, skillText: scoped.skillText }))
 
-  const noSoul = await tool('memory_recall').execute({ query: '探针正文', includeSoul: false, limit: 3 }, exec)
-  check(noSoul.ok === true && noSoul.soul === null, '5p includeSoul:false 不返回画像', JSON.stringify(noSoul.soul))
+  const forced = await tool('memory_recall').execute({ query: '探针正文', includeSoul: true, includeSkills: true, limit: 3 }, exec)
+  check(forced.ok === true && forced.soul === null && forced.skills === undefined && forced.skillText === undefined,
+    '5p 即使显式传开关也强制不带画像/技能', JSON.stringify({ soul: forced.soul, skills: forced.skills, skillText: forced.skillText }))
 }
 // #endregion
 

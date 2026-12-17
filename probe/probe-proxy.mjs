@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createMemoryTools } from '../lib/memory-tools.js'
+import { createSkillTools } from '../lib/skill-tools.js'
 import { createProxy } from '../lib/proxy.js'
 import { clearWorkspaceConfigCache } from '../lib/workspace-config.js'
 
@@ -64,13 +65,17 @@ const server = createServer(async (req, res) => {
   if (req.url === '/api/v1/memory/list') return send({ ok: true, total: 0, entries: [], counts: {}, spaceId })
   if (req.url === '/api/v1/memory/overview') return send({ ok: true, content: '# 总览', spaceId })
   if (req.url === '/api/v1/memory/share') return send({ ok: true, uri: 'public/resources/notes/x-shared.md', spaceId })
-  if (req.url === '/api/v1/memory/recall') return send({ ok: true, mode: 'keyword', entries: [], text: '', total: 0, soul: null, spaceId })
+  if (req.url === '/api/v1/memory/recall') return send({ ok: true, mode: 'keyword', entries: [], text: '', total: 0, soul: null, spaceId, skills: [], skillText: '' })
+  if (req.url === '/api/v1/skills/search') return send({ ok: true, mode: 'keyword', total: 1, results: [{ name: 'release-check', layer: 'space', title: '发布前检查', score: 0.9 }], spaceId })
+  if (req.url === '/api/v1/skills/read') return send({ ok: true, skill: { name: 'release-check', layer: 'space', title: '发布前检查', content: '## 何时使用\n发布前' }, spaceId })
+  if (req.url === '/api/v1/skills/list') return send({ ok: true, skills: [{ name: 'release-check', layer: 'space', title: '发布前检查' }], total: 1, spaceId })
+  if (req.url === '/api/v1/spaces') return send({ ok: true, spaces: [{ id: spaceId, name: '演示空间', isCurrent: true }] })
   if (req.url === '/api/v1/memory/soul') return send({ ok: true, soul: { exists: false, layer: 'self', content: '', charCount: 0 }, spaceId })
   if (req.url === '/api/v1/memory/soul/write') {
     return send({ ok: true, merged: true, exists: true, layer: 'self', charCount: 12, model: 'stub', spaceId })
   }
   if (req.url === '/api/v1/decision/solve') {
-    return send({ ok: true, id: 'd-1', uri: 'user/u/decisions/d-1.md', selected: 'A', rationale: 'r', spaceId })
+    return send({ ok: true, id: 'd-1', uri: 'users/u/decisions/d-1.md', selected: 'A', rationale: 'r', spaceId })
   }
   if (req.url === '/health') return send({ ok: true, version: '0.6.0' })
   if (req.url === '/api/v1/space') return send({ ok: true, spaceId, space: { spaceId, name: '空间' } })
@@ -90,17 +95,18 @@ const config = fakeConfig({
 })
 const proxy = createProxy({ config })
 const tools = createMemoryTools({ proxy })
+const skillTools = createSkillTools({ proxy })
 
 // #region 1. 12 个工具路径 / 请求头 / 入参
 const calls = [
   ['memory_write', { type: 'note', title: '标题', content: '正文', layer: 'space' }, '/api/v1/memory/write'],
-  ['memory_read', { uri: 'user/u/resources/notes/x.md' }, '/api/v1/memory/read'],
-  ['memory_edit', { uri: 'user/u/resources/notes/x.md', old: 'a', new: 'b' }, '/api/v1/memory/edit'],
+  ['memory_read', { uri: 'users/u/resources/notes/x.md' }, '/api/v1/memory/read'],
+  ['memory_edit', { uri: 'users/u/resources/notes/x.md', old: 'a', new: 'b' }, '/api/v1/memory/edit'],
   ['memory_search', { query: '关键词' }, '/api/v1/memory/search'],
   ['memory_list', { limit: 5 }, '/api/v1/memory/list'],
-  ['memory_forget', { uri: 'user/u/resources/notes/x.md', confirm: true }, '/api/v1/memory/forget'],
+  ['memory_forget', { uri: 'users/u/resources/notes/x.md', confirm: true }, '/api/v1/memory/forget'],
   ['memory_overview', {}, '/api/v1/memory/overview'],
-  ['memory_share', { uri: 'user/u/resources/notes/x.md' }, '/api/v1/memory/share'],
+  ['memory_share', { uri: 'users/u/resources/notes/x.md' }, '/api/v1/memory/share'],
   ['memory_recall', { query: '部署' }, '/api/v1/memory/recall'],
   ['memory_reflect', { question: '以前怎么定的' }, '/api/v1/memory/reflect'],
   ['memory_soul', { layer: 'self' }, '/api/v1/memory/soul'],
@@ -139,10 +145,16 @@ check(
   await tool.execute({ query: '部署' }, { agent: { session: { header: { cwd: '/tmp/other-project' } } } })
   const body = seen.at(-1)?.body ?? {}
   check(typeof body.server === 'string' && body.server !== '', '1i recall 自动补 server', JSON.stringify(body))
-  check(body.pwd === '/tmp/other-project', '1i recall 自动补会话 cwd 作 pwd', JSON.stringify(body))
+  check(body.project_id === 'global', '1j 不在任何工作区时自动补 project_id=global', JSON.stringify(body))
+  check(body.pwd === undefined, '1j2 global 场景不发 pwd', JSON.stringify(body))
   await tool.execute({ query: '部署', pwd: '/explicit', server: 'other' })
   const explicit = seen.at(-1)?.body ?? {}
   check(explicit.pwd === '/explicit' && explicit.server === 'other', '1i 显式作用域不被覆盖', JSON.stringify(explicit))
+  // memory_recall 只召回记忆：即使调用方传了画像/技能开关，也强制关掉。
+  await tool.execute({ query: '部署', includeSoul: true, includeSkills: true }, { agent: { session: { header: { cwd: '/tmp/other-project' } } } })
+  const forced = seen.at(-1)?.body ?? {}
+  check(forced.includeSoul === false && forced.includeSkills === false,
+    '1j2 memory_recall 强制不带画像与技能摘要', JSON.stringify({ includeSoul: forced.includeSoul, includeSkills: forced.includeSkills }))
 }
 // #endregion
 
@@ -151,9 +163,12 @@ check(
   const project = join(work, 'proj')
   await mkdir(join(project, '.ag-mem'), { recursive: true })
   await writeFile(join(project, '.ag-mem', 'config.json'), JSON.stringify({
-    version: 2,
-    server: { url: baseURL, api_key: 'sgm_workspace', space: 'sp_ws' },
-    recall: { project_id: 'ws-project' }
+    project: { id: 'ws-project' },
+    capture: { enabled: true }
+  }), 'utf8')
+  // 连接与凭据只能放私有层（可提交文件里的 server.* 会被剥离，W1/D3）。
+  await writeFile(join(project, '.ag-mem', 'config.local.json'), JSON.stringify({
+    server: { url: baseURL, api_key: 'sgm_workspace', space: 'sp_ws' }
   }), 'utf8')
   clearWorkspaceConfigCache()
   const tool = tools.find((item) => item.name === 'memory_search')
@@ -171,12 +186,64 @@ check(
   await tools.find((item) => item.name === 'memory_recall').execute({ query: 'x' }, exec)
   const recallBody = seen.at(-1)?.body ?? {}
   check(recallBody.project_id === 'ws-project', '2e 召回自动补工作区 project_id', JSON.stringify(recallBody))
-  check(recallBody.pwd === project, '2f 召回自动补会话 cwd', JSON.stringify(recallBody))
+  const recallTool = tools.find((item) => item.name === 'memory_recall')
+  const recallParams = recallTool.parameters.properties
+  check(recallParams.scopeMode?.enum?.join(',') === 'workspace,mixed,full',
+    '2e2 memory_recall 有三档 scopeMode', JSON.stringify(recallParams.scopeMode))
+  check(recallParams.includeSoul === undefined && recallParams.includeSkills === undefined
+    && recallParams.skillsLimit === undefined && recallParams.skillsBudgetChars === undefined
+    && recallParams.soulLayer === undefined,
+    '2e4 memory_recall 不再有画像/技能参数', Object.keys(recallParams).join(','))
+  check(recallBody.includeSoul === false && recallBody.includeSkills === false,
+    '2e5 memory_recall 固定不带画像与技能摘要', JSON.stringify({ includeSoul: recallBody.includeSoul, includeSkills: recallBody.includeSkills }))
+  check(recallParams.strict === undefined, '2e3 strict 参数已由 scopeMode 取代')
+  check(recallBody.pwd === project, '2f 召回 pwd 用工作区根', JSON.stringify(recallBody))
 
   await tools.find((item) => item.name === 'memory_write').execute({ type: 'note', title: 'x', project_id: 'explicit' }, exec)
   check(seen.at(-1)?.body?.project_id === 'explicit', '2g 显式 project_id 不被覆盖', JSON.stringify(seen.at(-1)?.body))
 }
 // #endregion
+
+// #region 2b. 技能工具（3 个）
+{
+  const calls = [
+    ['skill_search', { query: '发布', layer: 'all', tags: ['release'], limit: 5 }, '/api/v1/skills/search'],
+    ['skill_read', { name: 'release-check', layer: 'space' }, '/api/v1/skills/read'],
+    ['skill_list', { layer: 'self', limit: 10, offset: 1, tag: 'release' }, '/api/v1/skills/list']
+  ]
+  for (const [name, args, path] of calls) {
+    const tool = skillTools.find((item) => item.name === name)
+    check(tool !== undefined && typeof tool.execute === 'function', `2b1 ${name} 已注册`)
+    const result = await tool.execute(args)
+    check(result?.ok === true, `2b2 ${name} 返回 ok`, JSON.stringify(result).slice(0, 120))
+    const hit = seen.at(-1)
+    check(hit?.path === path, `2b3 ${name} 打到 ${path}`, hit?.path)
+    check(hit?.auth === 'Bearer sgm_probe_key' && hit?.space === 'sp_probe', `2b4 ${name} 带鉴权与空间头`)
+    check(!JSON.stringify(result).includes('undefined'), `2b5 ${name} 输出无损`)
+  }
+  const find = skillTools.find((item) => item.name === 'skill_search')
+  check(Array.isArray(find.parameters.required) && find.parameters.required.includes('query'), '2b6 skill_search 的 query 必填')
+}
+
+// #region 2c. 空间名解析（先查 /api/v1/spaces，再发解析后的空间 ID）
+{
+  const before = seen.length
+  const nameProxy = createProxy({ config: fakeConfig({ serverURL: baseURL, apiKey: 'sgm_probe_key', spaceId: '演示空间' }) })
+  const result = await nameProxy.request('/api/v1/memory/list', {})
+  check(result?.ok === true, '2c1 空间名也能正常请求', JSON.stringify(result).slice(0, 120))
+  const calls = seen.slice(before)
+  check(calls[0]?.path === '/api/v1/spaces' && calls[0]?.space === undefined,
+    '2c2 先查 /api/v1/spaces，且不带空间头', JSON.stringify(calls.map((item) => [item.path, item.space])))
+  check(calls[0]?.auth === 'Bearer sgm_probe_key', '2c3 解析请求带同一个 key', calls[0]?.auth)
+  check(calls.at(-1)?.path === '/api/v1/memory/list' && calls.at(-1)?.space === 'sp_probe',
+    '2c4 实际请求带解析后的空间 ID', JSON.stringify(calls.at(-1)))
+
+  const missingProxy = createProxy({ config: fakeConfig({ serverURL: baseURL, apiKey: 'sgm_probe_key', spaceId: '不存在' }) })
+  let missingMessage = ''
+  try { await missingProxy.request('/api/v1/memory/list', {}) } catch (error) { missingMessage = String(error.message) }
+  check(missingMessage.includes('找不到空间') && missingMessage.includes('演示空间'),
+    '2c5 空间名不存在时列出可用名称', missingMessage)
+}
 
 // #region 3. 错误映射
 {
@@ -194,7 +261,7 @@ check(
     res.end(JSON.stringify(body))
   })
   await new Promise((resolve) => server2.listen(0, '127.0.0.1', resolve))
-  const badProxy = createProxy({ config: fakeConfig({ serverURL: `http://127.0.0.1:${server2.address().port}`, apiKey: 'bad', spaceId: 'sp' }) })
+  const badProxy = createProxy({ config: fakeConfig({ serverURL: `http://127.0.0.1:${server2.address().port}`, apiKey: 'bad', spaceId: 'sp_probe' }) })
   try {
     await badProxy.request('/api/v1/memory/list', {})
     check(false, '3a 401 应当抛错')
@@ -219,7 +286,7 @@ check(
     await multiProxy.request('/api/v1/memory/list', {})
     check(false, '3c space_required 应当抛错')
   } catch (error) {
-    check(String(error.message).includes('多个空间') && String(error.message).includes('空间 ID'), '3c space_required 提示填空间', error.message)
+    check(String(error.message).includes('多个空间') && /空间（名称或 ID）|空间 ID/.test(error.message), '3c space_required 提示填空间', error.message)
   }
   server3.close()
 

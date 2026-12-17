@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Simple memory",
-    "description": "DSH client for sg-mem: 12 memory tools (including the persona profile), a generic ask tool (server-side decision), session-start recall, and conversation auto-capture."
+    "description": "DSH client for sg-mem: 12 memory tools (including the persona profile), 3 skill tools, a generic ask tool (server-side decision), independent session-start injection (memories, persona, skill summaries), and conversation auto-capture."
   }
 }

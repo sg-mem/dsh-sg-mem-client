@@ -9,3 +9,4 @@ node_modules/
 *.local.md
 AiWork/node_modules/
 *.log
+/AiWork/

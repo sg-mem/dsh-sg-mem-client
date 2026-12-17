@@ -6,8 +6,10 @@
  *   2. 六行控件（服务地址 / API 密钥 / 空间 ID / 项目标识 / 捕获开关 / 召回开关）
  *      读 `configForms.get('decision')` 快照；
  *   3. 保存走 `configForm.set(字段, 值)`，两个开关直接发布尔值；
- *   4. 测试连接：GET /health + GET /api/v1/space，带密钥与空间头，显示空间/身份；
- *   5. 测试连接失败（401 / space_required）给出可读原因；
+ *   4. 测试连接：浏览器只 POST 同源 /api/sg-mem/workspace，带 action=test 与当前输入；
+ *      浏览器不直接请求 /health 或 /api/v1/space（https 页面直连 http 内网服务会被混合内容拦掉）；
+ *   5. 测试连接失败（401 / space_required / 宿主侧网络错误）给出可读原因：
+ *      服务可达但空间没解析出来时，用「服务可达（vX），但空间没有解析成功：…」而不是笼统的失败；
  *   6. 只读 profile / 配置不可用 / 加载中三种降级。
  *
  * 跑法：node probe/probe-client.mjs
@@ -69,6 +71,9 @@ function makeReact() {
     useSyncExternalStore(_subscribe, getSnapshot) {
       return getSnapshot()
     },
+    useCallback(fn) {
+      return fn
+    },
     mount(component, props) {
       if (instance === null) instance = { hooks: {}, effects: [], index: 0 }
       instance.index = 0
@@ -109,6 +114,7 @@ function textOf(node) {
   if (typeof node === 'number') return String(node)
   if (node === null || node === undefined) return ''
   if (Array.isArray(node)) return node.map(textOf).join('')
+  if (node.type === 'style') return ''
   return textOf(node.props?.children)
 }
 // #endregion
@@ -132,14 +138,21 @@ let formValue = {
   spaceId: 'sp_abc',
   captureEnabled: true,
   recallEnabled: true,
-  projectId: 'sg-mem'
+  soulEnabled: true,
+  skillsEnabled: true,
+  projectId: 'sg-mem',
+  machineId: 'box-a',
+  recallScopeMode: 'workspace'
 }
 let formStatus = 'ready'
 let formWritable = true
 const setCalls = []
 const fetchCalls = []
-let spaceResponse = {
+let testResponse = {
   ok: true,
+  action: 'test',
+  step: 'done',
+  version: '0.6.0',
   spaceId: 'sp_abc',
   space: {
     userId: 'u-1',
@@ -150,7 +163,6 @@ let spaceResponse = {
     memoryAccess: 'self'
   }
 }
-let spaceStatus = 200
 
 const form = {
   getSnapshot: () => ({ status: formStatus, value: formStatus === 'ready' ? { ...formValue } : undefined, writable: formWritable, revision: 1 }),
@@ -190,15 +202,113 @@ const ctx = {
   }
 }
 
+const workspaceCalls = []
+let workspaceInitOk = true
+/** 模拟「本地层没有连接配置」：路径与连接组都为空。 */
+let workspaceLocalMissing = false
 globalThis.fetch = async (url, options) => {
   fetchCalls.push({ url, headers: options?.headers ?? {}, method: options?.method })
-  if (String(url).endsWith('/health')) {
-    return { ok: true, status: 200, json: async () => ({ ok: true, version: '0.6.0' }) }
-  }
-  if (String(url).endsWith('/api/v1/space')) {
-    return { ok: spaceStatus < 400, status: spaceStatus, json: async () => spaceResponse }
+  if (String(url) === '/api/sg-mem/workspace') {
+    const body = JSON.parse(options?.body ?? '{}')
+    workspaceCalls.push(body)
+    const status = {
+      requestedRoot: '/data/ai/sg-mem/dsh-sg-mem-client',
+      root: '/data/ai/sg-mem/dsh-sg-mem-client',
+      found: true,
+      paths: {
+        global: null,
+        workspace: '/x/.ag-mem/config.json',
+        local: workspaceLocalMissing ? null : '/x/.ag-mem/config.local.json'
+      },
+      sources: ['workspace:/x/.ag-mem/config.json'],
+      notes: ['全局配置：未知键 "oops" 已忽略。'],
+      gitignore: 'ok',
+      values: { projectId: 'sg-mem', machineId: 'box-a', captureEnabled: true, recallEnabled: true, soulEnabled: true, skillsEnabled: true, recallScopeMode: 'mixed' },
+      connection: workspaceLocalMissing
+        ? null
+        : {
+            source: 'local',
+            path: '/x/.ag-mem/config.local.json',
+            baseURL: 'http://127.0.0.1:31799',
+            hasApiKey: true,
+            apiKey: 'sgm_…abc',
+            spaceId: 'sp_abc'
+          },
+      scope: {
+        projectId: '',
+        via: 'server',
+        machineId: boxMachineId(),
+        machineVia: 'machine.id',
+        hint: { git_remote: 'git@github.com:sg-mem/dsh-sg-mem-client.git', git_dir: 'dsh-sg-mem-client' }
+      },
+      serverScope: { projectId: 'github.com-sg-mem-dsh-sg-mem-client', projectVia: 'hint:git_remote', server: 'box-a' }
+    }
+    if (body.action === 'test') {
+      return { ok: testResponse.ok !== false, status: 200, json: async () => ({ ...testResponse, action: 'test' }) }
+    }
+    if (body.action === 'reveal') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, action: 'reveal', apiKey: 'sgm_hidden', source: 'local' })
+      }
+    }
+    if (body.action === 'workspaces') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          action: 'workspaces',
+          workspaces: [{ id: 'ws1', path: '/data/ai/sg-mem/dsh-sg-mem-client', title: 'dsh-sg-mem-client' }]
+        })
+      }
+    }
+    if (body.action === 'write') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          action: 'write',
+          write: { target: body.target, wrote: Object.keys(body.values ?? {}), removed: body.unset ?? [], warnings: [] },
+          status
+        })
+      }
+    }
+    if (body.action === 'init') {
+      return {
+        ok: workspaceInitOk,
+        status: 200,
+        json: async () => ({
+          ok: workspaceInitOk,
+          action: 'init',
+          root: status.root,
+          init: { entries: [{ file: '/x/.ag-mem/config.json', action: 'write' }], exitCode: 0 },
+          status
+        })
+      }
+    }
+    if (body.action === 'repair') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          action: 'repair',
+          repair: { changes: ['.ag-mem/config.json：删除废弃键 version'], files: ['/x/.ag-mem/config.json'] },
+          status: { ...status, notes: [], gitignore: 'ok' }
+        })
+      }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, action: 'status', ...status }) }
   }
   throw new Error(`probe: 未预期的 fetch ${url}`)
+}
+
+/** 这是探针自己的机器标识兜底（页面里读的是 config 快照的 machineId）。 */
+function boxMachineId() {
+  return formValue.machineId ?? ''
 }
 
 client.apply(ctx)
@@ -211,28 +321,63 @@ check(sectionEntry?.options.id === 'decision-library', '2c 页 id 是 decision-l
 check(sectionEntry?.options.order === 50, '2d 页 order 是 50')
 check(sectionEntry?.options.label?.() === '简单记忆', '2e 页标签走 locale（简单记忆）', String(sectionEntry?.options.label?.()))
 check(iconEntry !== undefined && iconEntry.options.id === 'decision-library', '2f 注册了同 id 的导航图标')
-check(dictionaries.decision?.zh !== undefined && dictionaries.decision?.en !== undefined, '2g 中英文字典都注册了')
-check(registrations.length === 2, '2h 只注册这两个槽位', String(registrations.length))
+const mainEntry = registrations.find((item) => item.options.name === 'main')
+const listEntry = registrations.find((item) => item.options.name === 'sidebar.panellist')
+check(mainEntry?.options.key === 'sg-mem', '2h 注册全局面板到 main（key=sg-mem）', JSON.stringify(mainEntry?.options))
+check(listEntry?.options.id === 'sg-mem' && listEntry?.options.order === 70, '2i 侧栏图标 id 与主面板一致', JSON.stringify(listEntry?.options))
+check(listEntry?.options.label?.() === '简单记忆', '2j 侧栏标签走 locale')
+check(dictionaries.decision?.zh !== undefined && dictionaries.decision?.en !== undefined, '2k 中英文字典都注册了')
+check(registrations.length === 4, '2l 注册四个槽位（设置页/图标/主面板/侧栏图标）', String(registrations.length))
 
 // #region 渲染：正常态
 react.reset()
 const t = (key) => dictionaries.decision.zh[key] ?? key
 let tree = render(sectionEntry.component, { t })
 const inputs = findAll(tree, (node) => node.type === 'input')
-check(inputs.length === 6, '3a 六个输入控件（地址/密钥/空间/项目/捕获/召回）', String(inputs.length))
+check(inputs.length === 9, '3a 九个输入控件（地址/密钥/空间/项目/本机/捕获/召回/画像/技能摘要）', String(inputs.length))
 check(inputs[0].props.value === 'http://127.0.0.1:31799', '3b 服务地址初值来自快照', String(inputs[0].props.value))
 check(inputs[1].props.type === 'password' && inputs[1].props.value === 'sgm_abc', '3c 密钥是密码框且初值来自快照')
 check(inputs[2].props.value === 'sp_abc', '3d 空间 ID 初值来自快照')
 check(inputs[3].props.value === 'sg-mem', '3d2 项目标识初值来自快照', String(inputs[3].props.value))
-check(inputs[4].props.type === 'checkbox' && inputs[4].props.checked === true, '3e 捕获开关初值来自快照')
-check(inputs[5].props.type === 'checkbox' && inputs[5].props.checked === true, '3e2 召回开关初值来自快照')
+check(inputs[4].props.value === 'box-a', '3d3 本机标识初值来自快照', String(inputs[4].props.value))
+check(inputs[5].props.type === 'checkbox' && inputs[5].props.checked === true, '3e 捕获开关初值来自快照')
+check(inputs[6].props.type === 'checkbox' && inputs[6].props.checked === true, '3e2 召回开关初值来自快照')
+check(inputs[7].props.type === 'checkbox' && inputs[7].props.checked === true, '3e3 画像开关初值来自快照')
+check(inputs[8].props.type === 'checkbox' && inputs[8].props.checked === true, '3e4 技能摘要开关初值来自快照')
 const buttons = findAll(tree, (node) => node.type === 'button')
-check(buttons.length === 5, '3f 五个按钮（四个保存 + 测试连接）', String(buttons.length))
+check(buttons.length === 7, '3f 七个按钮（五个保存 + 测试连接 + 密钥眼睛）', String(buttons.length))
+const selects = findAll(tree, (node) => node.type === 'select')
+check(selects.length === 1, '3g0 有召回组织策略下拉', String(selects.length))
+check(selects[0]?.props.value === 'workspace', '3g1 下拉初值来自快照', String(selects[0]?.props.value))
+check((selects[0]?.props.children ?? []).length === 3, '3g2 三档选项', String((selects[0]?.props.children ?? []).length))
 const text = textOf(tree)
-check(text.includes('服务地址（全局）') && text.includes('API 密钥（全局）') && text.includes('空间 ID（全局）')
-  && text.includes('默认项目标识') && text.includes('会话开始自动召回') && text.includes('对话自动捕获'), '3g 行标签都在')
+check(text.includes('服务地址（全局）') && text.includes('API 密钥（全局）') && text.includes('空间名/标题（全局）')
+  && text.includes('默认项目标识') && text.includes('本机标识') && text.includes('会话开始自动召回记忆')
+  && text.includes('会话开始注入人物画像') && text.includes('会话开始注入可用技能摘要')
+  && text.includes('对话自动捕获'), '3g 行标签都在')
 check(text.includes('测试连接'), '3h 有测试连接按钮')
 check(findAll(tree, (node) => node.type === 'h2').some((node) => textOf(node) === '简单记忆'), '3i 页标题是简单记忆')
+// #endregion
+
+// #region 交互：密钥小眼睛（明文/密文切换）
+{
+  react.reset()
+  let view = render(sectionEntry.component, { t })
+  const keyInput = () => findAll(view, (node) => node.type === 'input')[1]
+  check(keyInput().props.type === 'password', '3j 密钥默认密文', keyInput().props.type)
+  const eye = () => findAll(view, (node) => node.type === 'button' && node.props['aria-label'] === '显示密钥')[0]
+  check(eye() !== undefined, '3k 有「显示密钥」按钮')
+  eye().props.onClick()
+  view = render(sectionEntry.component, { t })
+  check(keyInput().props.type === 'text', '3l 点眼睛后变明文', keyInput().props.type)
+  const hide = findAll(view, (node) => node.type === 'button' && node.props['aria-label'] === '隐藏密钥')[0]
+  check(hide !== undefined, '3m 按钮变成「隐藏密钥」')
+  hide.props.onClick()
+  view = render(sectionEntry.component, { t })
+  check(keyInput().props.type === 'password', '3n 再点回密文', keyInput().props.type)
+  react.reset()
+  tree = render(sectionEntry.component, { t })
+}
 // #endregion
 
 // #region 交互：改空间 → 保存
@@ -246,14 +391,31 @@ check(textOf(tree).includes('已保存，立即生效。'), '4b 保存成功有�
 // #endregion
 
 // #region 交互：捕获开关直接落布尔值
-findAll(tree, (node) => node.type === 'input')[4].props.onChange({ currentTarget: { checked: false } })
+findAll(tree, (node) => node.type === 'input')[5].props.onChange({ currentTarget: { checked: false } })
 await new Promise((resolve) => setTimeout(resolve, 10))
 check(setCalls.some(([field, value]) => field === 'captureEnabled' && value === false), '5a 捕获开关保存布尔值', JSON.stringify(setCalls))
 
 tree = render(sectionEntry.component, { t })
-findAll(tree, (node) => node.type === 'input')[5].props.onChange({ currentTarget: { checked: false } })
+findAll(tree, (node) => node.type === 'input')[6].props.onChange({ currentTarget: { checked: false } })
 await new Promise((resolve) => setTimeout(resolve, 10))
 check(setCalls.some(([field, value]) => field === 'recallEnabled' && value === false), '5b 召回开关保存布尔值', JSON.stringify(setCalls))
+
+tree = render(sectionEntry.component, { t })
+findAll(tree, (node) => node.type === 'input')[7].props.onChange({ currentTarget: { checked: false } })
+await new Promise((resolve) => setTimeout(resolve, 10))
+check(setCalls.some(([field, value]) => field === 'soulEnabled' && value === false), '5b3 画像开关保存布尔值', JSON.stringify(setCalls))
+
+tree = render(sectionEntry.component, { t })
+findAll(tree, (node) => node.type === 'input')[8].props.onChange({ currentTarget: { checked: false } })
+await new Promise((resolve) => setTimeout(resolve, 10))
+check(setCalls.some(([field, value]) => field === 'skillsEnabled' && value === false), '5b4 技能摘要开关保存布尔值', JSON.stringify(setCalls))
+
+tree = render(sectionEntry.component, { t })
+// 召回组织策略下拉：改档即保存
+findAll(tree, (node) => node.type === 'select')[0].props.onChange({ currentTarget: { value: 'full' } })
+await new Promise((resolve) => setTimeout(resolve, 10))
+check(setCalls.some(([field, value]) => field === 'recallScopeMode' && value === 'full'),
+  '5b2 组织策略保存走 configForm.set(recallScopeMode)', JSON.stringify(setCalls))
 
 tree = render(sectionEntry.component, { t })
 const projectInput = findAll(tree, (node) => node.type === 'input')[3]
@@ -263,19 +425,37 @@ await findAll(tree, (node) => node.type === 'button').filter((node) => textOf(no
 check(setCalls.some(([field, value]) => field === 'projectId' && value === 'other-project'), '5c 项目标识保存走 configForm.set(projectId)', JSON.stringify(setCalls))
 // #endregion
 
-// #region 交互：测试连接
+// #region 交互：测试连接（走宿主路由）
 {
   fetchCalls.length = 0
-  spaceStatus = 200
+  workspaceCalls.length = 0
+  testResponse = {
+    ok: true,
+    action: 'test',
+    step: 'done',
+    version: '0.6.0',
+    spaceId: 'sp_abc',
+    space: {
+      userId: 'u-1',
+      name: '董永赛',
+      spaceId: 'sp_abc',
+      spaceName: '默认空间',
+      role: 'writer',
+      memoryAccess: 'self'
+    }
+  }
   formValue = { ...formValue, serverURL: 'http://127.0.0.1:31799', apiKey: 'sgm_abc', spaceId: 'sp_abc' }
   react.reset()
   tree = render(sectionEntry.component, { t })
   const testButton = findAll(tree, (node) => node.type === 'button').find((node) => textOf(node) === '测试连接')
   await testButton.props.onClick()
   tree = render(sectionEntry.component, { t })
-  const spaceCall = fetchCalls.find((call) => call.url.endsWith('/api/v1/space'))
-  check(spaceCall?.headers?.authorization === 'Bearer sgm_abc', '6a 测试连接带 Bearer 密钥', JSON.stringify(spaceCall?.headers))
-  check(spaceCall?.headers?.['x-sg-mem-space'] === 'sp_abc', '6b 测试连接带空间头', JSON.stringify(spaceCall?.headers))
+  const testCall = workspaceCalls.find((call) => call.action === 'test')
+  check(testCall?.url === 'http://127.0.0.1:31799', '6a 把当前输入的服务地址交给宿主', JSON.stringify(testCall))
+  check(testCall?.apiKey === 'sgm_abc', '6b 把当前输入的密钥交给宿主', JSON.stringify(testCall?.apiKey))
+  check(testCall?.space === 'sp_abc', '6b2 把当前输入的空间交给宿主', JSON.stringify(testCall?.space))
+  check(fetchCalls.every((call) => call.url === '/api/sg-mem/workspace'),
+    '6b3 浏览器只请求同源路由，不直连记忆服务', JSON.stringify(fetchCalls.map((call) => call.url)))
   const feedback = textOf(tree)
   check(feedback.includes('连接成功') && feedback.includes('默认空间') && feedback.includes('writer'), '6c 显示空间/角色', feedback)
 }
@@ -283,28 +463,38 @@ check(setCalls.some(([field, value]) => field === 'projectId' && value === 'othe
 
 // #region 交互：测试连接失败
 {
-  spaceStatus = 401
-  spaceResponse = { ok: false, error: 'unauthorized', message: '缺少 Authorization: Bearer <API key>' }
+  testResponse = {
+    ok: false,
+    action: 'test',
+    step: 'space',
+    version: '0.6.0',
+    message: '缺少 Authorization: Bearer <API key>'
+  }
   react.reset()
   tree = render(sectionEntry.component, { t })
   const testButton = findAll(tree, (node) => node.type === 'button').find((node) => textOf(node) === '测试连接')
   await testButton.props.onClick()
   tree = render(sectionEntry.component, { t })
-  check(textOf(tree).includes('连接成功') && textOf(tree).includes('API key'), '7a 401 时说明原因（附版本）', textOf(tree))
+  check(textOf(tree).includes('服务可达') && textOf(tree).includes('API key'), '7a 401 时说明原因（附版本）', textOf(tree))
 
-  spaceStatus = 400
-  spaceResponse = { ok: false, error: 'space_required', message: '该密钥关联多个空间' }
+  testResponse = { ok: false, action: 'test', step: 'space', version: '0.6.0', message: '该密钥关联多个空间' }
   react.reset()
   tree = render(sectionEntry.component, { t })
   await findAll(tree, (node) => node.type === 'button').find((node) => textOf(node) === '测试连接').props.onClick()
   tree = render(sectionEntry.component, { t })
   check(textOf(tree).includes('多个空间'), '7b space_required 原样展示', textOf(tree))
+
+  testResponse = { ok: false, action: 'test', step: 'health', message: 'fetch failed（ECONNREFUSED）' }
+  react.reset()
+  tree = render(sectionEntry.component, { t })
+  await findAll(tree, (node) => node.type === 'button').find((node) => textOf(node) === '测试连接').props.onClick()
+  tree = render(sectionEntry.component, { t })
+  check(textOf(tree).includes('连接失败') && textOf(tree).includes('ECONNREFUSED'),
+    '7c 宿主侧连不上服务时给出可读原因', textOf(tree))
 }
 // #endregion
 
 // #region 降级
-spaceStatus = 200
-spaceResponse = { ok: true, spaceId: 'sp_abc', space: { name: 'n', spaceId: 'sp_abc', spaceName: 's', role: 'writer', memoryAccess: 'self' } }
 setCalls.length = 0
 formWritable = false
 react.reset()
@@ -325,11 +515,118 @@ react.reset()
 tree = render(sectionEntry.component, { t })
 check(textOf(tree).includes('正在读取配置'), '8f 加载中显示提示')
 
+// #region 全局面板不再管理项目配置（已移到右栏工作区面板）
+{
+  formStatus = 'ready'
+  formWritable = true
+  workspaceCalls.length = 0
+  react.reset()
+  tree = render(sectionEntry.component, { t })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  check(workspaceCalls.length === 0, '10a 全局面板不再自动读工作区状态', JSON.stringify(workspaceCalls))
+  const panelText = textOf(tree)
+  check(!panelText.includes('项目配置（工作区）'), '10b 页面里没有项目配置区（已移到工作区面板）')
+  check(panelText.includes('服务地址（全局）') && panelText.includes('API 密钥（全局）'), '10c 仍保留全局连接字段')
+}
+// #endregion
+
+// #endregion
+
 // 图标
 react.reset()
 const icon = render(iconEntry.component, { size: 18 })
 check(icon.type === 'svg' && icon.props.width === 18, '9a 图标按 size 渲染 svg')
 check(findAll(icon, (node) => node.type === 'circle').length === 3, '9b 图标三个节点（记忆网络）')
+// #endregion
+
+// #region 11. 右栏工作区面板
+{
+  const tabRegistrations = []
+  const tabTypes = []
+  const ctxBoth = {
+    effect: (fn) => {
+      const dispose = typeof fn === 'function' ? fn() : undefined
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    locale: ctx.locale,
+    slots: {
+      inject: (_name, register) => register(),
+      register: (options, component) => {
+        tabRegistrations.push({ options, component })
+        return () => {}
+      }
+    },
+    configForms: ctx.configForms,
+    sidebarRightTabs: {
+      register: (definition) => {
+        tabTypes.push(definition)
+        return () => {}
+      }
+    }
+  }
+  client.apply(ctxBoth)
+  check(tabTypes.length === 1 && tabTypes[0].kind === 'sg-mem-workspace', '11a 注册右栏 tab 类型', JSON.stringify(tabTypes.map((item) => item.kind)))
+  check(tabTypes[0]?.id === '@dongasai/dsh-sg-mem-client/workspace-panel', '11b tab id 是包内唯一 id')
+  check(tabTypes[0]?.guide?.[0]?.title?.() === '简单记忆 · 工作区', '11c guide 入口走 locale', String(tabTypes[0]?.guide?.[0]?.title?.()))
+  const body = tabRegistrations.find((item) => item.options.name === 'sidebar.right.pane.tab')
+  check(body?.options.key === '@dongasai/dsh-sg-mem-client/workspace-panel', '11d body 注册在 tab id 上', JSON.stringify(body?.options))
+  react.reset()
+  react.mount(body.component, { sessionId: 's1' })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const tree = react.mount(body.component, { sessionId: 's1' })
+  const text = textOf(tree)
+  check(text.includes('简单记忆 · 工作区'), '11e 面板有标题', text.slice(0, 80))
+  check(text.includes('行为开关') && text.includes('连接'), '11f 面板分行为/连接两组', text.slice(0, 160))
+  check(text.includes('连接组：') && text.includes('.ag-mem/config.local.json'), '11g 显示连接组来源', text.slice(0, 240))
+  check(text.includes('当前工作区：'), '11g1 显示当前工作区（没有选择器）', text.slice(0, 160))
+  check(!text.includes('自定义目录') && !text.includes('选择工作区'), '11g2 没有工作区选择/手填目录')
+  check(workspaceCalls.some((call) => call.action === 'status' && call.sessionId === 's1'),
+    '11g3 用 sessionId 定位当前工作区', JSON.stringify(workspaceCalls.at(-1)))
+  check(!workspaceCalls.some((call) => call.action === 'workspaces'), '11g4 不再列工作区列表')
+  check(findAll(tree, (node) => node.type === 'input').length >= 4, '11h 有可编辑输入', String(findAll(tree, (node) => node.type === 'input').length))
+  check(findAll(tree, (node) => node.type === 'select').length >= 2, '11i 有工作区/策略下拉')
+  // 密钥小眼睛：点开 → 向宿主 reveal → 变明文
+  const eye = findAll(tree, (node) => node.type === 'button' && node.props['aria-label'] === '显示密钥')[0]
+  check(eye !== undefined, '11j 工作区面板也有「显示密钥」')
+  eye.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const view = react.mount(body.component, { sessionId: 's1' })
+  const pw = findAll(view, (node) => node.type === 'input' && node.props['aria-label'] === 'API 密钥（只写私有层）')[0]
+  check(pw?.props.type === 'text', '11k 点眼睛后变明文', String(pw?.props.type))
+  check(pw?.props.value === 'sgm_hidden', '11l reveal 回的密钥填进输入框', String(pw?.props.value))
+  // 一键修复：有告警/白名单缺失时显示按钮；点击调 action=repair，用回带的状态刷新面板
+  const repairButton = findAll(tree, (node) => node.type === 'button' && textOf(node) === '一键修复')[0]
+  check(repairButton !== undefined, '11m 有告警时显示「一键修复」按钮')
+  repairButton?.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  check(workspaceCalls.some((call) => call.action === 'repair' && call.root === '/data/ai/sg-mem/dsh-sg-mem-client'),
+    '11n 一键修复调用 action=repair 并带当前工作区', JSON.stringify(workspaceCalls.at(-1)))
+  const repaired = react.mount(body.component, { sessionId: 's1' })
+  check(textOf(repaired).includes('已修复'), '11o 修复后显示变更结果', textOf(repaired).slice(0, 160))
+  check(!textOf(repaired).includes('一键修复'), '11p 修复后无告警则按钮隐藏')
+
+  // 本地层没有连接数据：不展示连接输入框，只给「新建本地连接」入口；点了才展开
+  workspaceLocalMissing = true
+  react.reset()
+  react.mount(body.component, { sessionId: 's1' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const noLocalTree = react.mount(body.component, { sessionId: 's1' })
+  check(textOf(noLocalTree).includes('连接（.ag-mem/config.local.json）'), '11q 没有本地连接时仍显示连接区标题')
+  const connectionLabels = ['服务地址（覆盖全局）', 'API 密钥（只写私有层）', '空间名/标题']
+  const connectionInputs = findAll(noLocalTree, (node) => node.type === 'input'
+    && connectionLabels.includes(node.props['aria-label']))
+  check(connectionInputs.length === 0, '11r 没有本地连接数据时不展示连接输入框',
+    connectionInputs.map((node) => node.props['aria-label']).join(','))
+  check(textOf(noLocalTree).includes('新建本地连接'), '11s 提供「新建本地连接」入口')
+  const addButton = findAll(noLocalTree, (node) => node.type === 'button' && textOf(node) === '新建本地连接')[0]
+  addButton?.props.onClick()
+  const formTree = react.mount(body.component, { sessionId: 's1' })
+  const shownInputs = findAll(formTree, (node) => node.type === 'input'
+    && connectionLabels.includes(node.props['aria-label']))
+  check(shownInputs.length === 3, '11t 点「新建本地连接」后展开三个输入框',
+    shownInputs.map((node) => node.props['aria-label']).join(','))
+  workspaceLocalMissing = false
+}
 // #endregion
 
 console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`)

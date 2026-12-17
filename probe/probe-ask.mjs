@@ -60,12 +60,12 @@ checkThrows(() => normalizeOptions('A'), '1f 非数组被拒', '必须是数组'
       return {
         ok: true,
         id: 'd-1',
-        uri: 'user/u/decisions/d-1.md',
+        uri: 'users/u/decisions/d-1.md',
         selected: 'A',
         answer: '选 A',
         rationale: '证据支持 A',
         confidence: 0.8,
-        evidence: [{ uri: 'user/u/x.md', type: 'preference', title: '偏好', score: 1 }],
+        evidence: [{ uri: 'users/u/x.md', type: 'preference', title: '偏好', score: 1 }],
         model: 'stub',
         searchMode: 'keyword',
         spaceId: 'sp_probe'
@@ -95,7 +95,7 @@ checkThrows(() => normalizeOptions('A'), '1f 非数组被拒', '必须是数组'
   // undecided：服务器模型没选中合法选项
   fakeProxy.request = async (path, body, overrides) => {
     calls.push({ path, body, overrides })
-    return { ok: true, id: 'd-2', uri: 'user/u/decisions/d-2.md', selected: '', answer: '证据不足', spaceId: 'sp' }
+    return { ok: true, id: 'd-2', uri: 'users/u/decisions/d-2.md', selected: '', answer: '证据不足', spaceId: 'sp' }
   }
   const undecided = await createAskTool({ proxy: fakeProxy }).execute({ question: '随便问' })
   check(undecided.ok === true && undecided.status === 'undecided', '2l 没选中时有 undecided', JSON.stringify(undecided))
@@ -128,8 +128,7 @@ checkThrows(() => normalizeOptions('A'), '1f 非数组被拒', '必须是数组'
 {
   const project = join(work, 'proj-b')
   await mkdir(join(project, '.ag-mem'), { recursive: true })
-  await writeFile(join(project, '.ag-mem', 'config.json'), JSON.stringify({
-    version: 2,
+  await writeFile(join(project, '.ag-mem', 'config.local.json'), JSON.stringify({
     server: { url: 'http://127.0.0.1:31791', api_key: 'sgm_ws', space: 'sp_ws' }
   }), 'utf8')
   clearWorkspaceConfigCache()
@@ -143,8 +142,10 @@ checkThrows(() => normalizeOptions('A'), '1f 非数组被拒', '必须是数组'
     }
   })
   await tool.execute({ question: 'q', options: ['A'] }, { agent: { session: { header: { cwd: project } } } })
-  check(captured?.overrides?.baseURL === 'http://127.0.0.1:31791', '4a 工作区地址覆盖', JSON.stringify(captured?.overrides))
-  check(captured?.overrides?.apiKey === 'sgm_ws' && captured?.overrides?.spaceId === 'sp_ws', '4b 工作区密钥/空间覆盖', JSON.stringify(captured?.overrides))
+  const connection = captured?.overrides?.connection
+  check(connection?.baseURL === 'http://127.0.0.1:31791', '4a 工作区整组地址覆盖', JSON.stringify(captured?.overrides))
+  check(connection?.apiKey === 'sgm_ws' && connection?.spaceId === 'sp_ws', '4b 密钥/空间在同一连接组', JSON.stringify(captured?.overrides))
+  check(connection?.source === 'local', '4c 连接组来源可追溯', JSON.stringify(connection))
 }
 // #endregion
 
