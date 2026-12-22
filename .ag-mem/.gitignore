@@ -1,0 +1,4 @@
+# 本目录只提交 config.json；其余一律忽略（含 config.local.json、临时/缓存文件）
+*
+!config.json
+!.gitignore
