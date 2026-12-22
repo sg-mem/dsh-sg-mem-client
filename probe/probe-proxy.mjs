@@ -80,6 +80,7 @@ const server = createServer(async (req, res) => {
   if (req.url === '/health') return send({ ok: true, version: '0.6.0' })
   if (req.url === '/api/v1/space') return send({ ok: true, spaceId, space: { spaceId, name: '空间' } })
   if (req.url === '/api/v1/space-list') return send({ ok: true, spaces: [{ id: spaceId }] })
+  if (req.url === '/api/v1/trace-fail') return send({ ok: false, message: '诊断失败示例' }, 400)
   return send({ ok: true, spaceId, echoed: payload })
 })
 
@@ -327,6 +328,43 @@ check(
   })
   const result = await deadTools.find((item) => item.name === 'memory_search').execute({ query: 'x' })
   check(result?.ok === false && String(result.message).includes('不可达'), '4a 不可达转成 ok:false + 可读原因', JSON.stringify(result))
+}
+// #endregion
+
+// #region 5. 请求诊断 trace（会话「召回信息」视图的 API 请求/返回来源）
+{
+  const records = []
+  const result = await proxy.request('/api/v1/memory/list', { probe: true }, {
+    trace: (record) => records.push(record)
+  })
+  const record = records[0]
+  check(records.length === 1, '5a trace 成功时回调一次', String(records.length))
+  check(record?.path === '/api/v1/memory/list' && record?.method === 'POST' && record?.requestBody?.probe === true,
+    '5b trace 带路径/方法/请求体', JSON.stringify(record))
+  check(record?.ok === true && record?.status === 200 && record?.response?.ok === true && record?.error === null,
+    '5c trace 带状态码/响应体/成功标记', JSON.stringify(record))
+  check(typeof record?.durationMs === 'number' && record.durationMs >= 0 && typeof record?.at === 'number',
+    '5d trace 带耗时与开始时间', JSON.stringify(record))
+  check(result?.ok === true, '5e trace 不影响返回值')
+
+  const failed = []
+  let failedThrew = false
+  try {
+    await proxy.request('/api/v1/trace-fail', { x: 1 }, { trace: (entry) => failed.push(entry) })
+  } catch {
+    failedThrew = true
+  }
+  check(failedThrew === true, '5f 业务失败仍抛错')
+  check(failed.length === 1 && failed[0].ok === false && failed[0].status === 400
+    && failed[0].response?.message === '诊断失败示例' && typeof failed[0].error === 'string',
+    '5g 失败也带状态码/响应体/错误', JSON.stringify(failed[0]))
+
+  const noTrace = await proxy.request('/api/v1/memory/list', {})
+  check(noTrace?.ok === true, '5h 不传 trace 行为不变')
+  const boom = await proxy.request('/api/v1/memory/list', {}, {
+    trace: () => { throw new Error('trace boom') }
+  })
+  check(boom?.ok === true, '5i trace 回调抛错不影响请求结果')
 }
 // #endregion
 

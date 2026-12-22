@@ -181,7 +181,11 @@ const ctx = {
     return typeof dispose === 'function' ? dispose : () => {}
   },
   locale: {
-    bind: (ns) => (key) => (dictionaries[ns]?.zh ?? {})[key] ?? key,
+    bind: (ns) => (key, params) => {
+      const template = (dictionaries[ns]?.zh ?? {})[key] ?? key
+      if (params === undefined) return template
+      return template.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match)
+    },
     register: (ns, dict) => {
       dictionaries[ns] = dict
       return () => {}
@@ -203,11 +207,22 @@ const ctx = {
 }
 
 const workspaceCalls = []
+const recallInfoCalls = []
+let recallInfoBySession = {}
 let workspaceInitOk = true
 /** 模拟「本地层没有连接配置」：路径与连接组都为空。 */
 let workspaceLocalMissing = false
 globalThis.fetch = async (url, options) => {
   fetchCalls.push({ url, headers: options?.headers ?? {}, method: options?.method })
+  if (String(url) === '/api/sg-mem/recall-info') {
+    const body = JSON.parse(options?.body ?? '{}')
+    recallInfoCalls.push(body.sessionId)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, sessionId: body.sessionId, diagnostics: recallInfoBySession[body.sessionId] ?? null })
+    }
+  }
   if (String(url) === '/api/sg-mem/workspace') {
     const body = JSON.parse(options?.body ?? '{}')
     workspaceCalls.push(body)
@@ -234,6 +249,9 @@ globalThis.fetch = async (url, options) => {
             apiKey: 'sgm_…abc',
             spaceId: 'sp_abc'
           },
+      localServer: workspaceLocalMissing
+        ? { configured: false, hasApiKey: false }
+        : { configured: true, hasApiKey: true },
       scope: {
         projectId: '',
         via: 'server',
@@ -289,6 +307,23 @@ globalThis.fetch = async (url, options) => {
         })
       }
     }
+    if (body.action === 'clear-connection') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          action: 'clear-connection',
+          clear: { file: '/x/.ag-mem/config.local.json', cleared: true, deleted: false },
+          status: {
+            ...status,
+            paths: { ...status.paths, local: null },
+            connection: null,
+            localServer: { configured: false, hasApiKey: false }
+          }
+        })
+      }
+    }
     if (body.action === 'repair') {
       return {
         ok: true,
@@ -327,7 +362,147 @@ check(mainEntry?.options.key === 'sg-mem', '2h 注册全局面板到 main（key=
 check(listEntry?.options.id === 'sg-mem' && listEntry?.options.order === 70, '2i 侧栏图标 id 与主面板一致', JSON.stringify(listEntry?.options))
 check(listEntry?.options.label?.() === '简单记忆', '2j 侧栏标签走 locale')
 check(dictionaries.decision?.zh !== undefined && dictionaries.decision?.en !== undefined, '2k 中英文字典都注册了')
-check(registrations.length === 4, '2l 注册四个槽位（设置页/图标/主面板/侧栏图标）', String(registrations.length))
+check(registrations.length === 5, '2l 注册五个槽位（设置页/图标/主面板/侧栏图标/会话视图）', String(registrations.length))
+
+// 会话视图「召回信息」：conversation.view tab + 宿主投影 sgMemRecall 渲染。
+const recallEntry = registrations.find((item) => item.options.name === 'conversation.view')
+check(recallEntry?.options.id === 'sg-mem-recall', '2m 注册会话视图 tab（id=sg-mem-recall）', JSON.stringify(recallEntry?.options))
+check(recallEntry?.options.order === 50, '2m1 会话视图排在已有 tab 之后', String(recallEntry?.options.order))
+check(recallEntry?.options.label?.() === '召回信息', '2m2 会话视图标签走 locale', String(recallEntry?.options.label?.()))
+{
+  const projected = {
+    sessionId: 's1',
+    items: [
+      { kind: 'sg-mem-recall', seq: 3, time: 1760000000000, text: '## 记忆召回（1 条）\n- 记忆正文' },
+      { kind: 'sg-mem-soul', seq: 4, time: 1760000001000, text: '## 人物画像（sg-mem）\n语气直接。' }
+    ]
+  }
+  react.reset()
+  const recallTree = render(recallEntry.component, {
+    useProjection: (key) => key === 'sgMemRecall' ? projected : undefined
+  })
+  const recallText = textOf(recallTree)
+  check(recallText.includes('会话召回信息'), '2n 召回信息页标题', recallText.slice(0, 80))
+  check(recallText.includes('记忆召回') && recallText.includes('记忆正文'), '2n1 显示记忆召回原文', recallText.slice(0, 200))
+  check(recallText.includes('人物画像') && recallText.includes('语气直接。'), '2n2 显示人物画像原文', recallText.slice(0, 200))
+  check(recallText.includes('技能摘要') && recallText.includes('未注入'), '2n3 未注入的块单独列出')
+  check(recallText.includes('2 块已注入'), '2n4 汇总注入块数', recallText.slice(0, 160))
+  const metaText = textOf(findAll(recallTree, (node) => node.props?.className === 'sgm-recall-item-meta')[0])
+  check(metaText.includes('日志 #3') && metaText.includes('注入时间'), '2n5 显示注入时间与日志序号', metaText)
+
+  react.reset()
+  const emptyRecalls = render(recallEntry.component, {
+    useProjection: () => ({ sessionId: 's1', items: [] })
+  })
+  check(textOf(emptyRecalls).includes('本会话还没有召回信息'), '2o 没有注入时有空态说明')
+
+  react.reset()
+  const waitingRecalls = render(recallEntry.component, { useProjection: () => undefined })
+  check(textOf(waitingRecalls).includes('等待宿主提供召回信息'), '2p 投影未就绪时提示重启宿主', textOf(waitingRecalls).slice(0, 120))
+}
+
+// 会话视图「召回信息」：生效开关 + API 请求/返回（宿主诊断接口）+ 组装结果。
+{
+  const projected = {
+    sessionId: 's1',
+    items: [{ kind: 'sg-mem-recall', seq: 3, time: 1760000000000, text: '## 记忆召回（1 条）\n- 记忆正文' }]
+  }
+  recallInfoBySession = {
+    s1: {
+      sessionId: 's1',
+      at: 1760000002000,
+      skipped: null,
+      switches: {
+        enabled: true,
+        recallEnabled: true,
+        soulEnabled: false,
+        skillsEnabled: true,
+        applied: { memory: true, soul: false, skills: true },
+        recallScopeMode: 'mixed',
+        recallQueryPrompt: '项目 {project_id}',
+        soulLayer: 'self',
+        skillsLimit: 3,
+        skillsBudgetChars: 800,
+        cwd: '/data/proj',
+        projectRoot: '/data/proj',
+        projectId: 'demo',
+        machineId: 'box-a',
+        configSources: ['workspace:/data/proj/.ag-mem/config.json'],
+        warnings: ['配置告警示例']
+      },
+      requests: [
+        {
+          kind: 'memory', path: '/api/v1/memory/recall', method: 'POST',
+          requestBody: { project_id: 'demo', includeSoul: false }, ok: true, status: 200,
+          response: { ok: true, text: '服务端记忆原文' }, error: null, durationMs: 12
+        },
+        {
+          kind: 'skills', path: '/api/v1/skills/list', method: 'POST',
+          requestBody: { layer: 'all', limit: 6 }, ok: true, status: 200,
+          response: { ok: true, skills: [] }, error: null, durationMs: 5
+        }
+      ]
+    }
+  }
+  react.reset()
+  react.mount(recallEntry.component, { useProjection: () => projected, sessionId: 's1' })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const diagTree = react.mount(recallEntry.component, { useProjection: () => projected, sessionId: 's1' })
+  const diagText = textOf(diagTree)
+  check(recallInfoCalls.includes('s1'), '2q 视图按 sessionId 读取宿主诊断', JSON.stringify(recallInfoCalls))
+  check(diagText.includes('生效开关（本会话）') && diagText.includes('API 请求与返回')
+    && diagText.includes('组装结果（实际注入）'), '2q1 三段标题齐全', diagText.slice(0, 160))
+  check(diagText.includes('总开关') && diagText.includes('召回策略')
+    && diagText.includes('本工作区 + 少量本机/用户级（默认）') && diagText.includes('技能条数 / 预算')
+    && diagText.includes('/data/proj') && diagText.includes('配置告警示例'), '2q2 展示生效开关与参数', diagText.slice(0, 420))
+  check(diagText.includes('/api/v1/memory/recall') && diagText.includes('HTTP 200')
+    && diagText.includes('服务端记忆原文') && diagText.includes('/api/v1/skills/list'), '2q3 展示 API 请求与返回', diagText.slice(0, 500))
+  const apiKinds = findAll(diagTree, (node) => node.props?.className === 'sgm-api-kind').map(textOf)
+  check(apiKinds.join(',') === '记忆召回,技能摘要', '2q4 请求按记忆/画像/技能排序', apiKinds.join(','))
+  check(diagText.includes('日志 #3'), '2q5 组装结果仍来自会话日志投影')
+
+  // 总开关关闭：显示开关快照与“未发起请求”，不影响卡片渲染。
+  recallInfoBySession = {
+    s2: {
+      sessionId: 's2',
+      skipped: 'master-off',
+      switches: {
+        enabled: false,
+        recallEnabled: true,
+        soulEnabled: true,
+        skillsEnabled: true,
+        applied: { memory: false, soul: false, skills: false },
+        recallScopeMode: 'mixed',
+        soulLayer: 'self',
+        skillsLimit: 3,
+        skillsBudgetChars: 800,
+        cwd: '/data/proj',
+        projectRoot: '/data/proj',
+        configSources: [],
+        warnings: []
+      },
+      requests: []
+    }
+  }
+  react.reset()
+  react.mount(recallEntry.component, { useProjection: () => ({ sessionId: 's2', items: [] }), sessionId: 's2' })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const offTree = react.mount(recallEntry.component, { useProjection: () => ({ sessionId: 's2', items: [] }), sessionId: 's2' })
+  const offText = textOf(offTree)
+  check(offText.includes('总开关已关闭，本会话没有注入任何上下文。'), '2r 总开关关闭有说明', offText.slice(0, 200))
+  check(offText.includes('总开关关闭，未发起任何请求。'), '2r1 总开关关闭不展示 API 卡片', offText.slice(0, 300))
+
+  // 宿主没有诊断（旧会话/宿主重启）：给出缺失提示，但仍显示组装结果。
+  recallInfoBySession = {}
+  react.reset()
+  react.mount(recallEntry.component, { useProjection: () => projected, sessionId: 's3' })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const missingTree = react.mount(recallEntry.component, { useProjection: () => projected, sessionId: 's3' })
+  const missingText = textOf(missingTree)
+  check(missingText.includes('宿主没有本会话的开关/请求明细'), '2s 旧会话/宿主重启给出诊断缺失提示', missingText.slice(0, 200))
+  check(missingText.includes('组装结果（实际注入）') && missingText.includes('日志 #3'),
+    '2s1 诊断缺失时仍显示组装结果', missingText.slice(0, 240))
+}
 
 // #region 渲染：正常态
 react.reset()
@@ -605,6 +780,25 @@ check(findAll(icon, (node) => node.type === 'circle').length === 3, '9b 图标�
   check(textOf(repaired).includes('已修复'), '11o 修复后显示变更结果', textOf(repaired).slice(0, 160))
   check(!textOf(repaired).includes('一键修复'), '11p 修复后无告警则按钮隐藏')
 
+  // 有本地连接配置：出现「清理连接配置」；点击后清掉本地连接，输入框收起并展示生效的全局配置
+  const cleanButton = findAll(repaired, (node) => node.type === 'button' && textOf(node) === '清理连接配置')[0]
+  check(cleanButton !== undefined, '11p1 有本地连接时显示「清理连接配置」按钮')
+  cleanButton?.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  check(workspaceCalls.some((call) => call.action === 'clear-connection' && call.root === '/data/ai/sg-mem/dsh-sg-mem-client'),
+    '11p2 清理连接调用 action=clear-connection', JSON.stringify(workspaceCalls.at(-1)))
+  const clearedTree = react.mount(body.component, { sessionId: 's1' })
+  check(textOf(clearedTree).includes('已清理本地连接配置'), '11p3 清理后显示结果', textOf(clearedTree).slice(0, 160))
+  const clearedConnectionInputs = findAll(clearedTree, (node) => node.type === 'input'
+    && ['服务地址（覆盖全局）', 'API 密钥（只写私有层）', '空间名/标题'].includes(node.props['aria-label']))
+  check(clearedConnectionInputs.length === 0, '11p4 清理后连接输入框收起',
+    clearedConnectionInputs.map((node) => node.props['aria-label']).join(','))
+  check(textOf(clearedTree).includes('全局面板') && textOf(clearedTree).includes('生效密钥'),
+    '11p5 清理后展示生效的全局配置', textOf(clearedTree).slice(0, 240))
+  check(findAll(clearedTree, (node) => node.type === 'button' && textOf(node) === '清理连接配置').length === 0,
+    '11p6 清理后隐藏「清理连接配置」按钮')
+  check(textOf(clearedTree).includes('新建本地连接'), '11p7 清理后提供「新建本地连接」入口')
+
   // 本地层没有连接数据：不展示连接输入框，只给「新建本地连接」入口；点了才展开
   workspaceLocalMissing = true
   react.reset()
@@ -618,6 +812,10 @@ check(findAll(icon, (node) => node.type === 'circle').length === 3, '9b 图标�
   check(connectionInputs.length === 0, '11r 没有本地连接数据时不展示连接输入框',
     connectionInputs.map((node) => node.props['aria-label']).join(','))
   check(textOf(noLocalTree).includes('新建本地连接'), '11s 提供「新建本地连接」入口')
+  check(textOf(noLocalTree).includes('全局面板') && textOf(noLocalTree).includes('生效密钥'),
+    '11s2 无本地连接时展示生效的全局面板配置', textOf(noLocalTree).slice(0, 220))
+  check(findAll(noLocalTree, (node) => node.type === 'button' && textOf(node) === '清理连接配置').length === 0,
+    '11s3 无本地连接时不显示「清理连接配置」按钮')
   const addButton = findAll(noLocalTree, (node) => node.type === 'button' && textOf(node) === '新建本地连接')[0]
   addButton?.props.onClick()
   const formTree = react.mount(body.component, { sessionId: 's1' })
@@ -626,6 +824,32 @@ check(findAll(icon, (node) => node.type === 'circle').length === 3, '9b 图标�
   check(shownInputs.length === 3, '11t 点「新建本地连接」后展开三个输入框',
     shownInputs.map((node) => node.props['aria-label']).join(','))
   workspaceLocalMissing = false
+
+  // 行为字段保存走 target=auto；清空走 unset（两层都删，避免 local 覆盖把值顶回来）。
+  const fieldByLabel = (rootNode, label) => findAll(rootNode, (node) =>
+    node.props?.className === 'sgm-field'
+    && findAll(node.props?.children, (child) => child !== null && typeof child === 'object'
+      && child.props?.['aria-label'] === label).length > 0)[0]
+  react.reset()
+  react.mount(body.component, { sessionId: 's1' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const editTree = react.mount(body.component, { sessionId: 's1' })
+  const machineField = fieldByLabel(editTree, '本机标识（作用域）')
+  const machineInput = findAll(machineField, (node) => node.type === 'input')[0]
+  check(machineInput?.props.value === 'box-a', '11u 本机标识初值来自生效配置', String(machineInput?.props.value))
+  machineInput?.props.onChange({ currentTarget: { value: '' } })
+  const editedTree = react.mount(body.component, { sessionId: 's1' })
+  const editedField = fieldByLabel(editedTree, '本机标识（作用域）')
+  const editedInput = findAll(editedField, (node) => node.type === 'input')[0]
+  check(editedInput?.props.value === '', '11u1 清空后输入框为空', String(editedInput?.props.value))
+  const machineSave = findAll(editedField, (node) => node.type === 'button')[0]
+  machineSave?.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const autoClear = workspaceCalls.filter((call) => call.action === 'write' && call.target === 'auto').at(-1)
+  check(autoClear !== undefined && autoClear.values !== null && typeof autoClear.values === 'object'
+    && Object.keys(autoClear.values).length === 0 && Array.isArray(autoClear.unset)
+    && autoClear.unset.includes('machine.id'), '11u2 清空行为字段保存为 target=auto + unset',
+  JSON.stringify(autoClear))
 }
 // #endregion
 

@@ -38,6 +38,18 @@ import {
   soulMessageOf,
   userTextOf
 } from '../lib/recall.js'
+import {
+  RECALL_INFO_ROUTE,
+  createRecallDiagnosticsStore,
+  createRecallInfoHandler
+} from '../lib/recall-diagnostics.js'
+import {
+  RECALL_INFO_KINDS,
+  RECALL_INFO_PROJECTION_KEY,
+  createRecallInfoProjection,
+  recallInfoItemOfEvent,
+  registerRecallInfoProjection
+} from '../lib/recall-projection.js'
 import { clearWorkspaceConfigCache } from '../lib/workspace-config.js'
 
 let passed = 0
@@ -176,6 +188,9 @@ await writeFile(join(workspace, '.git', 'config'),
   check(unknown.query === 'x {nope}' && notes.some((note) => /未知变量/.test(note)), '1s 未知变量原样保留并告警', JSON.stringify(notes))
   check(recallBodyOf({ config: { recallQueryPrompt: '{title}' }, title: 't', notes: [] }).query === 't', '1t title 变量')
   check(recallBodyOf({ config: {} }).query === undefined, '1u 没有模板时不发 query（行为与今天一致）')
+  const fullPrompt = recallBodyOf({ userText: '  完整消息\n第二行  ', config: {} })
+  check(fullPrompt.session_user_prompt === '完整消息\n第二行', '1u1 session_user_prompt 发全文不截断', JSON.stringify(fullPrompt.session_user_prompt))
+  check(recallBodyOf({ config: {} }).session_user_prompt === undefined, '1u2 无用户消息时不发 session_user_prompt')
 }
 
 // 模板渲染细节（纯函数）
@@ -293,6 +308,19 @@ await writeFile(join(workspace, '.git', 'config'),
   // 无 sections 时回退服务端 text（兼容旧响应）。
   const legacy = recallMessageOf({ text: '## 记忆召回（1 条）\n- 旧格式' })
   check(legacy?.content?.[0]?.text.includes('旧格式'), '2d7 无 sections 时回退 text', legacy?.content?.[0]?.text)
+
+  // 服务器 agent 整理的工作区召回内容：mode=curated，无 sections，使用 text。
+  const curated = recallMessageOf({
+    mode: 'curated',
+    text: '## 工作区召回内容（agent 整理）\n\n### 共享工作区知识\n- 要点（来源：[偏好](public/memories/preferences/a.md)）',
+    curated: { buckets: [{ bucket: 'space', version: 1 }], sources: ['public/memories/preferences/a.md'] }
+  })
+  const curatedText = curated?.content?.[0]?.text ?? ''
+  check(curated !== null && curated.source?.kind === RECALL_SOURCE && curated.source?.form === 'recall',
+    '2d8 curated 仍为记忆消息', JSON.stringify(curated?.source))
+  check(curatedText.includes('服务器 agent') && curatedText.includes('工作区召回内容'),
+    '2d9 curated 使用整理前缀/正文', curatedText.slice(0, 80))
+  check(!curatedText.includes('以下是从 sg-mem 记忆空间自动召回的相关记忆'), '2d10 curated 不复用旧前缀')
 
   const soul = soulMessageOf({ soul: { exists: true, layer: 'self', content: '# 人物画像\n\n语气直接。' } })
   check(soul !== null && soul.source?.kind === SOUL_SOURCE && soul.source?.form === 'instructions',
@@ -592,6 +620,226 @@ await writeFile(join(workspace, '.git', 'config'),
     messages: [], turn: 1, step: 1
   }, async () => ({ kind: 'enter', messages: [{ id: 'm1' }] }))
   check(warned.some((text) => /未知键/.test(text)), '6i 配置层告警会报出来', JSON.stringify(warned))
+}
+// #endregion
+
+// #region 7. 会话「召回信息」投影（宿主 → 浏览器只读视图的数据来源）
+{
+  const projection = createRecallInfoProjection()
+  check(projection.key === RECALL_INFO_PROJECTION_KEY && projection.key === 'sgMemRecall', '7a 投影 key 与客户端一致（sgMemRecall）')
+  check(projection.wire?.summary === false, '7b 进不了会话列表 summary（内容可能很长）')
+  const initial = projection.init({ id: 's-proj' }, 0)
+  check(projection.stateSchema.parse({ ok: 1 }).ok === 1 && projection.wire.viewSchema.parse(initial) === initial,
+    '7c schema 恒等解析（免 zod）')
+  check(initial.sessionId === 's-proj' && Array.isArray(initial.items) && initial.items.length === 0, '7d init 带 sessionId 与空 items', JSON.stringify(initial))
+  check(projection.wire.view(initial) === initial, '7e view 直接返回状态引用')
+
+  const other = { type: 'assistant/message', seq: 1, time: 1, data: { message: { role: 'assistant', content: [] } } }
+  check(projection.apply(initial, other) === initial, '7f 无关事件返回同一引用')
+  const human = {
+    type: 'user/message', seq: 2, time: 2,
+    data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '你好' }] }
+  }
+  check(projection.apply(initial, human) === initial, '7g 普通用户消息不进投影')
+  const recallEvent = {
+    type: 'user/message', seq: 3, time: 10,
+    data: { role: 'user', source: { kind: 'sg-mem-recall', form: 'recall' }, content: [{ type: 'text', text: '## 记忆召回（1 条）\n- 记忆正文' }] }
+  }
+  const soulEvent = {
+    type: 'user/message', seq: 4, time: 11,
+    data: { role: 'user', source: { kind: 'sg-mem-soul', form: 'instructions' }, content: [{ type: 'text', text: '## 人物画像（sg-mem）\n语气直接。' }] }
+  }
+  const skillEvent = {
+    type: 'user/message', seq: 5, time: 12,
+    data: { role: 'user', source: { kind: 'sg-mem-skill', form: 'instructions' }, content: [{ type: 'text', text: '## 可用技能（1 个）' }] }
+  }
+  let state = projection.apply(initial, recallEvent)
+  state = projection.apply(state, soulEvent)
+  state = projection.apply(state, skillEvent)
+  check(state.items.length === 3, '7h 三类消息都进 items', JSON.stringify(state.items.map((item) => item.kind)))
+  check(state.items.map((item) => item.kind).join(',') === RECALL_INFO_KINDS.join(','), '7h1 顺序固定为记忆/画像/技能', state.items.map((item) => item.kind).join(','))
+  check(state.items[0].seq === 3 && state.items[0].time === 10 && state.items[0].text === '## 记忆召回（1 条）\n- 记忆正文',
+    '7i 条目保留 seq/time/原文', JSON.stringify(state.items[0]))
+  check(initial.items.length === 0, '7j 原状态不被原地修改')
+  check(recallInfoItemOfEvent({ type: 'user/message', seq: 9, time: 90, data: { source: { kind: 'sg-mem-skill' }, content: '纯文本' } })?.text === '纯文本',
+    '7k content 是字符串也支持')
+  check(recallInfoItemOfEvent({ type: 'user/message', seq: 10, time: 100, data: { source: { kind: 'sg-mem-soul' }, content: [{ type: 'text', text: '   ' }] } }) === null,
+    '7l 空内容不产出条目')
+  check(recallInfoItemOfEvent({ type: 'user/message', seq: 11, time: 110, data: { source: { kind: 'other' }, content: '外部消息' } }) === null,
+    '7m 其他来源不进投影')
+
+  // 软依赖：没有 sessionProjections 服务时不注册、不抛；有则注册一次并可卸载。
+  let threw = false
+  try {
+    registerRecallInfoProjection({ ctx: { inject() {} }, logger: { warn() {} } })
+  } catch {
+    threw = true
+  }
+  check(threw === false, '7n 没有 inject 时安全降级')
+  const seen = { deps: null, definition: null, disposed: 0 }
+  registerRecallInfoProjection({
+    ctx: {
+      inject(deps, callback) {
+        seen.deps = deps
+        return callback({
+          sessionProjections: {
+            async register(definition) {
+              seen.definition = definition
+              return { dispose: async () => { seen.disposed += 1 } }
+            }
+          }
+        })
+      }
+    },
+    logger: { warn() {} }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  check(Array.isArray(seen.deps) && seen.deps.includes('sessionProjections'), '7o 通过软依赖注册投影', JSON.stringify(seen.deps))
+  check(seen.definition?.key === RECALL_INFO_PROJECTION_KEY, '7p 注册的就是召回信息投影', String(seen.definition?.key))
+}
+// #endregion
+
+// #region 8. 召回诊断（onDiagnostics：开关快照 + API 请求/返回）
+{
+  /** 假代理：复用 recordingProxy 的响应，并按真实 proxy 的契约回调 trace。 */
+  const tracedProxy = (requests) => {
+    const inner = recordingProxy(requests)
+    return {
+      async request(path, body, options = {}) {
+        try {
+          const result = await inner.request(path, body, options)
+          options.trace?.({
+            path, method: options.method ?? 'POST',
+            requestBody: body === undefined ? null : body,
+            ok: true, status: 200, response: result, error: null,
+            at: 1, durationMs: 2
+          })
+          return result
+        } catch (error) {
+          options.trace?.({
+            path, method: options.method ?? 'POST',
+            requestBody: body === undefined ? null : body,
+            ok: false, status: 400, response: null,
+            error: error instanceof Error ? error.message : String(error),
+            at: 1, durationMs: 2
+          })
+          throw error
+        }
+      }
+    }
+  }
+  const drive = async ({ sessionId, cwd, config, proxy }) => {
+    const diagnostics = []
+    const handlers = new Map()
+    registerRecallInjection({
+      ctx: { on(event, handler) { handlers.set(event, handler) } },
+      config: fakeConfig(config ?? { recallEnabled: true, soulEnabled: true, skillsEnabled: true }),
+      proxy,
+      logger: { warn() {} },
+      clock: () => 123,
+      onDiagnostics: (diagnostic) => diagnostics.push(diagnostic)
+    })
+    const decision = await handlers.get('agent/pre-step')({
+      agent: { session: { id: sessionId, header: { cwd, title: '诊断' } } },
+      messages: [], turn: 1, step: 1
+    }, async () => ({ kind: 'enter', messages: [{ id: 'm1' }] }))
+    return { diagnostics, decision }
+  }
+
+  // 正常：三块请求的 body/返回都进诊断，开关快照是本会话判定后的值。
+  const requests = []
+  const { diagnostics, decision } = await drive({
+    sessionId: 'diag-ok', cwd: workspace, proxy: tracedProxy(requests)
+  })
+  const diag = diagnostics[0]
+  check(diagnostics.length === 1, '8a 每次召回尝试上报一次诊断', String(diagnostics.length))
+  check(diag?.sessionId === 'diag-ok' && diag?.skipped === null, '8b 诊断带会话 id 且未跳过',
+    JSON.stringify({ sessionId: diag?.sessionId, skipped: diag?.skipped }))
+  check(diag?.switches?.enabled === true && diag?.switches?.recallEnabled === true
+    && diag?.switches?.applied?.memory === true && diag?.switches?.applied?.soul === true
+    && diag?.switches?.applied?.skills === true, '8c 开关快照含总开关/三块/生效值', JSON.stringify(diag?.switches))
+  check(diag?.switches?.recallScopeMode === 'mixed' && diag?.switches?.soulLayer === 'self'
+    && diag?.switches?.skillsLimit === DEFAULT_SKILLS_LIMIT
+    && diag?.switches?.skillsBudgetChars === DEFAULT_SKILLS_BUDGET,
+  '8d 开关快照含策略/画像层/技能预算', JSON.stringify(diag?.switches))
+  check(diag?.switches?.projectRoot === workspace && Array.isArray(diag?.switches?.configSources)
+    && diag.switches.configSources.length > 0, '8e 开关快照含项目根与配置来源',
+  JSON.stringify({ root: diag?.switches?.projectRoot, sources: diag?.switches?.configSources }))
+  check(Array.isArray(diag?.requests) && diag.requests.length === 3, '8f 三块请求都进诊断', String(diag?.requests?.length))
+  const mem = diag.requests.find((item) => item.kind === 'memory')
+  check(mem?.path === '/api/v1/memory/recall' && mem?.requestBody?.includeSoul === false
+    && mem?.requestBody?.includeSkills === false && mem?.requestBody?.project_hint?.git_remote !== undefined
+    && mem?.ok === true && mem?.status === 200 && mem?.response?.ok === true && mem?.error === null,
+  '8g 记忆请求/返回完整（含作用域 body 与响应）', JSON.stringify(mem))
+  const soul = diag.requests.find((item) => item.kind === 'soul')
+  check(soul?.path === '/api/v1/memory/soul' && soul?.requestBody?.layer === 'self' && soul?.ok === true,
+    '8h 画像请求/返回完整', JSON.stringify(soul))
+  const skillsReq = diag.requests.find((item) => item.kind === 'skills')
+  check((skillsReq?.path === '/api/v1/skills/search' || skillsReq?.path === '/api/v1/skills/list')
+    && skillsReq?.requestBody?.layer === 'all' && skillsReq?.ok === true,
+  '8i 技能请求/返回完整', JSON.stringify(skillsReq))
+  check(decision?.messages?.length === 4, '8j 诊断不影响注入消息', String(decision?.messages?.length))
+
+  // 总开关关闭：也上报开关快照 + 跳过原因，且不发请求（三块配置仍显示为开）。
+  const offDir = join(work, 'diag-off')
+  await mkdir(join(offDir, '.ag-mem'), { recursive: true })
+  await writeFile(join(offDir, '.ag-mem', 'config.json'), JSON.stringify({ enabled: false }), 'utf8')
+  const offRequests = []
+  const off = await drive({ sessionId: 'diag-off', cwd: offDir, proxy: tracedProxy(offRequests) })
+  const offDiag = off.diagnostics[0]
+  check(off.diagnostics.length === 1 && offDiag?.skipped === 'master-off', '8k 总开关关闭也上报诊断', JSON.stringify(offDiag?.skipped))
+  check(offDiag?.switches?.enabled === false && offDiag?.switches?.recallEnabled === true
+    && offDiag?.switches?.applied?.memory === false && offDiag?.switches?.applied?.soul === false
+    && offDiag?.switches?.applied?.skills === false, '8l 总开关关闭时三块 applied=false', JSON.stringify(offDiag?.switches))
+  check(offRequests.length === 0 && offDiag?.requests?.length === 0, '8m 总开关关闭不发请求', JSON.stringify(offDiag?.requests))
+  check(off.decision?.messages?.length === 1, '8n 总开关关闭不注入', String(off.decision?.messages?.length))
+
+  // 三块都关：上报 all-blocks-off，不发请求。
+  const allOffDir = join(work, 'diag-all-off')
+  await mkdir(join(allOffDir, '.ag-mem'), { recursive: true })
+  await writeFile(join(allOffDir, '.ag-mem', 'config.json'),
+    JSON.stringify({ recall: { enabled: false }, soul: { enabled: false }, skills: { enabled: false } }), 'utf8')
+  const allOffRequests = []
+  const allOff = await drive({
+    sessionId: 'diag-all-off',
+    cwd: allOffDir,
+    config: { recallEnabled: true, soulEnabled: true, skillsEnabled: true },
+    proxy: tracedProxy(allOffRequests)
+  })
+  check(allOff.diagnostics[0]?.skipped === 'all-blocks-off' && allOffRequests.length === 0,
+    '8o 三块全关上报 all-blocks-off 且不发请求',
+    JSON.stringify({ skipped: allOff.diagnostics[0]?.skipped, requests: allOffRequests.length }))
+  check(allOff.diagnostics[0]?.switches?.applied?.memory === false, '8p 三块全关 applied 全 false',
+    JSON.stringify(allOff.diagnostics[0]?.switches?.applied))
+}
+// #endregion
+
+// #region 9. 诊断存储与宿主路由
+{
+  const store = createRecallDiagnosticsStore({ maxSessions: 2 })
+  store.set({ sessionId: 'a', switches: { enabled: true } })
+  store.set({ sessionId: 'b' })
+  store.set({ sessionId: 'c' })
+  check(store.size() === 2, '9a 诊断存储按 maxSessions 淘汰', String(store.size()))
+  check(store.get('a') === null && store.get('c') !== null, '9b LRU 淘汰最旧会话', JSON.stringify(store.get('a')))
+  check(store.set({ sessionId: '   ' }) === false && store.get('') === null, '9c 缺 sessionId 不保存')
+  const handler = createRecallInfoHandler({ store })
+  const call = async (body) => {
+    const request = { json: async () => body }
+    const response = await handler(request)
+    return { status: response.status, json: await response.json() }
+  }
+  const found = await call({ sessionId: 'c' })
+  check(found.status === 200 && found.json.ok === true && found.json.diagnostics?.sessionId === 'c',
+    '9d 路由按 sessionId 回诊断', JSON.stringify(found.json).slice(0, 120))
+  const missing = await call({ sessionId: 'nope' })
+  check(missing.status === 200 && missing.json.ok === true && missing.json.diagnostics === null,
+    '9e 没有诊断回 null', JSON.stringify(missing.json))
+  const noId = await call({})
+  check(noId.status === 400 && noId.json.ok === false, '9f 缺 sessionId 回 400', JSON.stringify(noId))
+  const badJson = await handler({ json: async () => { throw new Error('bad') } })
+  check(badJson.status === 400, '9g 坏 JSON 安全处理', String(badJson.status))
+  check(RECALL_INFO_ROUTE === '/api/sg-mem/recall-info', '9h 路由路径固定')
 }
 // #endregion
 

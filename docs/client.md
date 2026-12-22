@@ -1,4 +1,4 @@
-# sg-mem DSH 客户端：工具与实现（v0.8 · 契约 0.6.0）
+# sg-mem DSH 客户端：工具与实现（v0.9 · 契约 0.6.0）
 
 > 本文只讲 **DSH 侧**（本仓库根：`index.js` / `client.js` / `lib/`）：注册哪些工具、
 > 每个工具怎么工作、鉴权与空间怎么选、错误怎么翻、会话开始怎么召回、设置页有哪些字段、探针怎么验。
@@ -13,7 +13,7 @@ v0.3 起是**纯薄客户端**，v0.4 补齐 0.6.0 契约里客户端侧的能�
 - 记忆的读写、检索、召回、共享、画像全部走后端 REST（`/api/v1/*`）；
 - `ask` 只是把问题转给服务端决策接口，**本地不再开决策会话**、不再有待答表/兜底写盘；
 - 客户端自身不写任何记忆文件（也不再需要本地记忆库目录）；
-- 召回在服务端做（不调 LLM）；客户端把三块结果分别注入会话（技能摘要由客户端按预算拼成）。
+- 召回在服务端做（recall 请求不现场调 LLM；服务器 agent 在后台把工作区记忆整理成召回内容）；客户端把三块结果分别注入会话（技能摘要由客户端按预算拼成）。
 
 ```
 宿主会话 ──► memory_* / ask ──REST──► sg-mem 服务（API key + 空间）
@@ -50,6 +50,7 @@ v0.3 起是**纯薄客户端**，v0.4 补齐 0.6.0 契约里客户端侧的能�
   模型没给 `project_id` 时自动补配置里的顶级 `project.id`（其次插件 `projectId`）；两者都空时
   改发 `project_hint`（git 身份原文），由服务端推导并回显。`memory_recall` 同理，另外自动补
   `pwd`（**工作区根**，不在工作区不发）与 `server`（`machine.id`，缺省主机名）。
+- `memory_write` 的 `id` 是可选的自定义文件名（可中文/空格，服务端会做安全校验）；省略时由 `title` 生成文件名，同类型重名自动加 `-2`/`-3`。
 - `memory_recall` 不调 LLM（会话开始召回）；`memory_reflect` 才用服务端 agent，
   未启用时降级为 `mode:"retrieval"` + `note`（不算错误）。
 - 人物画像是**静态性格/语气/默认偏好**，不是记忆条目：不参与检索、蒸馏、捕获与 `MEMORY.md`，
@@ -180,12 +181,16 @@ ${XDG_CONFIG_HOME:-~/.config}/sg-mem-client/config.json   全局
 
   总开关 `enabled:false` 时三块都跳过（工具仍可用）；每个开关都在**调用时**现读。
   记忆注入正文按三章节组装（顺序固定）：`本工作区/本项目记忆` → `本机记忆` → `用户记忆（非本项目的）`；空章节省略。
+  若服务端返回 `mode:"curated"`（核心特色：服务器 agent 整理的分层工作区召回内容，无 `sections/entries`，正文在 `text`，
+  按 `session_user_prompt` 可含 `## 会话相关` / `## 项目相关` / `## 电脑/服务器/机器级` / `## 用户级`），
+  客户端直接使用 `text` 并采用整理内容专属前缀；无整理物/过期时服务端回退上面的条目路径（`sections/entries/text`）。
 
 - **记忆请求体**（硬规则：**每个 recall 都必须有可解析的 `project_id`**）：
   - 有显式 `project.id`：带 `project_id`（+ `pwd` 若能定位项目根）；
   - 无显式 id 但在项目根内（`.ag-mem` 或 git root，向上查找）：带 `pwd=<项目根>` + `project_hint`（`git_remote`/`git_dir` 原文），由服务端推导 `project_id`（D6）；
   - 确认不在任何工作区（无项目根 / home / 根目录）：带 `project_id="global"`，不发裸 server-only recall；
   - `server` = `machine.id`（缺省主机名）；`query` = `recall.query_prompt` 渲染结果（D7）；`context` = 会话标题；
+  - `session_user_prompt` = 本轮用户消息**全文**（不截断；为空不发），用于服务端整理时的「会话相关」层；
   - `limit/maxChars` 用默认预算（8 条 / 3000 字符）；
   - `scopeMode` = `recall.scope_mode`（默认 `mixed`）：`workspace` 只本工作区 /
     `mixed` 本工作区 + 少量本机与用户级 / `full` 三层取满；三档都不含其他工作区、其他机器的条目。
@@ -198,6 +203,23 @@ ${XDG_CONFIG_HOME:-~/.config}/sg-mem-client/config.json   全局
 - **关闭**：插件 `recallEnabled` / `soulEnabled` / `skillsEnabled`；工作区 `recall.enabled` /
   `soul.enabled` / `skills.enabled`；总开关 `enabled:false`。开关在**调用时判定**，
   关→开不用重启宿主（D2）。
+- **召回信息投影与视图**：宿主通过软依赖 `sessionProjections` 注册只读投影
+  `sgMemRecall`（`lib/recall-projection.js`），按 `user/message` 事件的
+  `source.kind`（`sg-mem-recall` / `sg-mem-soul` / `sg-mem-skill`）把三类注入原文连同
+  `seq` / `time` 折进状态（不写日志、不重新请求服务端；`wire.summary:false`，正文不进会话
+  列表 summary）。浏览器会话 tab「召回信息」用标准 `useProjection('sgMemRecall')` 只读展示
+  **组装后实际注入的结果**：按记忆 / 人物画像 / 技能摘要分块，标出未注入的块、空态与“宿主
+  尚未注册”等待态。投影使用恒等 `{ parse }` schema（不引入 zod 依赖）。
+- **召回诊断（开关 + API 请求/返回）**：`messagesFor` 每次尝试都把**本会话生效的开关快照**
+  （总开关、三块开关的 applied 值、`recall.scope_mode`、检索词模板、画像层、技能条数/预算、
+  项目根/cwd/项目标识/本机标识、配置来源与告警）和**各块 API 请求/返回**（`proxy.request`
+  的 `trace` 回调：方法、路径、请求体、HTTP 状态、响应体或错误、耗时；不含 Authorization 头）
+  交给 `onDiagnostics`，`index.js` 存进 `lib/recall-diagnostics.js` 的进程内 LRU（默认 50 个
+  会话，同会话覆盖为最近一次尝试）。`POST /api/sg-mem/recall-info`（`connection.fetch`，
+  owner peer）按 `sessionId` 返回诊断；**只在内存**，宿主重启或旧会话没有记录时不落盘、不写
+  会话日志。浏览器视图据此展示「生效开关」「API 请求与返回」两段，跨标签/重启后缺失时给出
+  说明并仍显示会话日志里的组装结果。总开关关闭或三块全关也会上报诊断（`skipped` 为
+  `master-off` / `all-blocks-off`、`requests:[]`）。
 
 ## 5. 对话自动捕获（`lib/capture.js`）
 
@@ -212,14 +234,15 @@ ${XDG_CONFIG_HOME:-~/.config}/sg-mem-client/config.json   全局
 - 工作区 `capture.enabled:false` 时该目录不上报；
 - 上报失败只 warn（60s 节流），不阻断会话；脱敏在服务端做。
 
-## 6. 两个面板（`client.js`）
+## 6. 两个面板 + 会话视图（`client.js`）
 
-插件有两个面板，分工不同：
+插件有两个面板和一个会话视图，分工不同：
 
 | 面板 | 入口 | 管什么 | 写哪 |
 | --- | --- | --- | --- |
 | 全局面板 | 侧栏图标「简单记忆」（主列页面）+ 设置 → 简单记忆 | 连接（面板层）、默认项目/本机标识、捕获/记忆召回/画像/技能开关、召回策略、测试连接 | profile 里的插件 Config（`.volatile()`，保存即生效） |
 | 工作区面板 | 右侧栏（指南里的「简单记忆 · 工作区」tab） | **只处理当前会话的工作区**：行为开关、连接组、`.gitignore`/来源/告警、初始化 | `.ag-mem/config.json`（行为/作用域）与 `.ag-mem/config.local.json`（连接/凭据，0o600） |
+| 召回信息视图 | 会话 tab 行「召回信息」（`conversation.view`，`order:50`，不是右侧栏） | 三段只读展示：本会话生效开关；各块 API 请求/返回；组装后实际注入的三类上下文原文（含注入时间与日志序号，标出未注入的块） | 无（只读；组装结果来自宿主投影 `sgMemRecall`，开关/API 明细来自宿主内存诊断 `sg-mem/recall-info`） |
 
 工作区面板的连接字段只写私有层；可提交文件写 `server.*` 会被宿主路由直接拒绝。
 读路径仍按「连接整组选择」（D10）执行，面板只是把同一个规则显示/落盘。
@@ -258,8 +281,17 @@ ${XDG_CONFIG_HOME:-~/.config}/sg-mem-client/config.json   全局
 - 字段：行为（`enabled` / `capture.enabled` / `recall.enabled` / `recall.scope_mode` /
   `recall.query_prompt` / `soul.*` / `skills.*` / `project.id` / `machine.id`）、连接（`server.url` / `api_key` / `space`）。
   每行独立保存；密钥不回显，留空 = 不改，可显式「清除密钥」。
-- 本地层还没有 `.ag-mem/config.local.json` 时，连接区**不展示**
-  url/密钥/空间输入框，只显示当前用全局面板/全局配置的提示和「新建本地连接」按钮；点了才展开输入框。
+- 行为/作用域字段保存走 `target:'auto'`（连接字段仍只写 `local`）：先看两层里哪些已存在该键，
+  **已存在的层都更新**（只有 `config.local.json` 有就更新 local；两层都有就一起更新），都没有才写
+  `config.json`；清空（空字符串）或 `unset` 会从 `config.json` 与 `config.local.json` 两层同时删除该键，
+  这样 `local` 的旧覆盖不会把「清空」后的值重新顶回来。
+- 私有层没有真正的连接值（没有 `.ag-mem/config.local.json`、文件里只有行为开关，或只是
+  `init --with-local` 的空骨架）时，连接区**不展示** url/密钥/空间输入框，改为只读展示当前**生效的
+  连接配置**（来源 / 服务地址 / 密钥打码值 / 空间），并提供「新建本地连接」按钮；点了才展开输入框。
+  生效值按连接组整组取：有文件层连接组用它（不跨层拼），否则用全局面板配置。
+- 私有层有连接值时，连接区展示输入框和「清理连接配置」按钮：宿主执行 `action:clear-connection`，
+  删掉 `config.local.json` 的整个 `server` 段（地址/密钥/空间），保留其它行为字段；文件里只剩
+  `server` 时直接删掉这个空文件，之后连接回落到全局/面板配置。
 - 保存响应里的 `warnings` 会显示在面板上（例如半套连接组）。
 - 有告警或 `.gitignore` 白名单缺失/被改坏时，告警卡片底部出现「一键修复」按钮：宿主执行
   `action:repair` —— 删除废弃/未知键与类型不合法的已知字段（`version` / `memory` /
@@ -267,7 +299,32 @@ ${XDG_CONFIG_HOME:-~/.config}/sg-mem-client/config.json   全局
   顺手迁）、把 `config.json` 里的 `server.*` 整组迁到 `config.local.json`（本地层已有连接组则保留、
   不覆盖）、补齐 `.gitignore` 白名单；只改当前工作区，结果逐项列在面板上，仍需人工处理的告警继续显示。
 
-### 6.3 浏览器 ↔ 宿主接口（`lib/workspace-api.js`）
+### 6.3 会话视图「召回信息」
+
+- 注册：`ctx.slots.inject('conversation.view', …)`，`id: 'sg-mem-recall'`、`order: 50`、
+  `label` 走 `recallTabTitle`（「召回信息」）；它是会话 tab 行里的一页，不是右侧栏 tab。
+  tab 行宽度不够时按既有预算先收进「…」菜单。
+- 三段内容（自上而下）：
+  1. **生效开关（本会话）**：总开关、记忆/人物画像/技能三块的实际生效值（`applied`，总开关
+     关闭时三块都显示关并给说明）、召回策略、检索词模板、画像层、技能条数/预算、项目根、工作
+     目录、项目标识、本机标识、配置来源、配置告警。数据来自 `POST /api/sg-mem/recall-info`
+     的宿主内存诊断（按标准 props 的 `sessionId` 取）；组件在 `sessionId` 或已注入条数变化时
+     重新读取，所以新注入完成后会自动刷新；页面顶部还有「刷新开关与请求明细」按钮可手动重读
+     （例如总开关关闭时不会新增注入消息）。
+  2. **API 请求与返回**：`memory` / `soul` / `skills` 三块中实际发起的请求，按固定顺序展示
+     方法 + 路径 + HTTP 状态 + 耗时，请求体与响应体 JSON（有错误时显示错误；响应体按
+     20,000 字符截断并提示总长度）。总开关关闭或三块全关时显示跳过原因，不发请求。
+  3. **组装结果（实际注入）**：从宿主投影 `useProjection('sgMemRecall')` 读会话日志折出的
+     三类消息，按记忆/画像/技能分块，显示注入时间、日志 `#seq`、字符数与原文
+     （`white-space: pre-wrap`，不渲染 Markdown，避免丢失原文）；未注入的块集中列在末尾。
+     投影未注册/未到达时显示等待态并提示重启 dsh；空会话显示空态。
+- 诊断缺失时（宿主重启、旧版本会话、接口不可用/缺少 `sessionId`）：显示对应说明，仍展示会话
+  日志里的组装结果；诊断接口是 `connection.fetch` 上的同源 POST，只放行 owner peer。
+- 诊断只在内存（不落盘、不写会话日志）；API 明细分宿主内存 LRU 保留最近 50 个会话，同一会话
+  再次召回注入时覆盖为最近一次尝试。清单里不含 Authorization 头/密钥。
+- 样式：只使用 `--dsw-alias-*` 主题 token；容器沿用 `.sgm-page`，不引入新依赖。
+
+### 6.4 浏览器 ↔ 宿主接口（`lib/workspace-api.js` + `lib/recall-diagnostics.js`）
 
 浏览器只有同源 `fetch`，读写本地 `.ag-mem/*` 必须由宿主做。用 DSH 的通用精确路由
 （`ctx.connection.fetch.register`，参考 `dsh-plugin-market`），不引入 Typert 代码生成：
@@ -275,28 +332,47 @@ ${XDG_CONFIG_HOME:-~/.config}/sg-mem-client/config.json   全局
 ```text
 POST /api/sg-mem/workspace
 {"action":"status","root":"<项目根>"}          → { ok, root, found, paths, sources, notes, gitignore,
-                                                   values, connection, scope, serverScope? }
+                                                   values, connection, localServer, scope, serverScope? }
 {"action":"status","sessionId":"<会话>"}        → 同上（宿主用会话 cwd 定位工作区）
 {"action":"init","root":"...","withLocal":false,"force":false}
                                                → { ok, init:{entries,exitCode}, status }
 {"action":"repair","root":"..."}               → { ok, repair:{changes,files}, status }
-{"action":"write","root":"...","target":"config|local",
- "values":{"capture.enabled":false},"unset":[]} → { ok, write:{file,target,wrote,removed,warnings}, status }
+{"action":"clear-connection","root":"..."}      → { ok, clear:{file,cleared,deleted}, status }
+{"action":"write","root":"...","target":"config|local|auto",
+ "values":{"capture.enabled":false},"unset":[]} → { ok, write:{file,files?,target,wrote,removed,warnings}, status }
 {"action":"workspaces"}                          → { ok, workspaces:[{id,path,title}], note? }
 {"action":"reveal","root":"..."}                 → { ok, apiKey, source }（显式点小眼睛才回明文）
 {"action":"test","url":"...","apiKey":"...","space":"..."}
                                                → { ok, step, version?, space?, spaceId?, message? }
+
+POST /api/sg-mem/recall-info
+{"sessionId":"<会话>"}                         → { ok, sessionId, diagnostics: null | {
+                                                   sessionId, at, skipped, switches, requests, storedAt } }
 ```
+
+- `recall-info` 只读 `lib/recall-diagnostics.js` 的进程内存储（最近一次召回尝试），不触发召回、
+  不落盘；缺 `sessionId` 回 400，没有记录时 `diagnostics:null`。`switches` 的结构见探针与
+  `lib/recall.js`：`enabled`、三块配置/`applied`、`recallScopeMode`、`recallQueryPrompt`、
+  `soulLayer`、`skillsLimit`、`skillsBudgetChars`、`cwd`、`projectRoot`、`projectId`、
+  `machineId`、`configSources`、`warnings`；`requests[]` 每项带 `kind`（memory/soul/skills）与
+  `proxy.request` trace 的 `path`/`method`/`requestBody`/`status`/`response`/`responseText?`/
+  `error`/`durationMs`/`at`。
 
 - `connection` 是本次生效的**连接组**：`{ source, path, baseURL, hasApiKey, apiKey(打码), spaceId }`，
   `null` = 没有文件层连接组（用面板配置）；密钥只回打码值，不回明文；
 - `values` 是合并后的非连接字段（面板回填用）；
+- `localServer` 是 `{ configured, hasApiKey }`：私有层是否有真正的连接值（空串/空骨架不算），
+  面板据此决定是否默认展示连接输入框；密钥只回"有没有"，不回明文；
+- `clear-connection` 只删私有层的 `server` 段，坏 JSON/顶层非对象拒绝且不改文件；文件里没有其它字段时
+  连 `config.local.json` 一起删除（`deleted:true`），没有可清理内容时幂等返回 `cleared:false`；
 - `repair` 也是**显式写盘**（只由「一键修复」触发）：顶层 JSON 不是对象/坏 JSON/体积超限时拒绝并
   报错、不改文件；只处理当前工作区的 `.ag-mem` 两层与 `.gitignore`，不碰全局配置；
   `changes` 只列「改了什么」（不含密钥值），`files` 是实际改写的文件；私有层仍写 0o600；
 - `write` 是**显式写盘**：只由面板「保存」触发；原子写（临时文件 + rename）、
   `config.local.json` 写 0o600、保留文件里的未知键、`.ag-mem` 不存在时拒绝（先 init）、
   连接字段只允许写 `local`；半套连接组允许落盘但回 `warnings`；
+  `target:'auto'` 用于行为/作用域字段：只在该键已存在的层写入（都没有写 config），空字符串与
+  `unset` 从两层同时删除；返回 `write.files`（实际改写的文件）与去重后的 `wrote/removed`；
 - `test` 由**宿主进程**发请求（`url`/`apiKey`/`space` 是面板当前输入，空用默认值）；返回 `ok`、`step`
   （`url` / `health` / `space` / `done`）、`version`、`space`、`spaceId`、`message`。页面是 https 时
   浏览器直连 `http://<内网IP>:31799` 会被混合内容策略拦掉（Firefox 报 `NetworkError`），所以探测放宿主侧；
@@ -332,7 +408,10 @@ POST /api/sg-mem/workspace
 - 新增：`ask`（通用工具，转服务端 `decision/solve`）；
 - v0.4 新增：`memory_soul` / `memory_soul_write`、写入作用域字段（`server/pwd/project_id`）、
   `memory_recall` 的作用域与画像参数、会话开始自动召回注入、设置页的项目标识与召回开关。
-- v0.8 兼容 DSH 0.3.x：`engines.dsh` 放宽为 `^0.3.0-rc.2`；功能与 v0.7 相同。
+- v0.9 会话「召回信息」视图（宿主内存诊断 + 会话日志投影 `sgMemRecall`，`conversation.view`
+  三段只读展示）、proxy 请求 trace、`mode:"curated"` 分层召回前缀；工作区面板补强
+  （`target:auto` 两层保存/清空、`clear-connection`、`localServer` 状态）。
+- v0.8 放宽 `engines.dsh` 到 `^0.3.0-rc.2`（无功能变化）。
 - v0.7 会话开始召回拆成三块独立请求/注入：`memory_recall` 只返回记忆（固定 `includeSoul:false` /
   `includeSkills:false`），人物画像走 `/api/v1/memory/soul`，技能摘要走 `/api/v1/skills/search|list`；
   新增插件开关 `soulEnabled`，全局面板三个独立开关（记忆召回 / 画像注入 / 技能摘要）。
@@ -346,12 +425,12 @@ POST /api/sg-mem/workspace
 
 | 探针 | 覆盖 |
 | --- | --- |
-| `probe/probe-apply.mjs` | `apply` 装配：16 个工具（12 记忆 + 3 技能 + ask）、无 `when`、召回+捕获订阅、关自动表单、降级、Config |
-| `probe/probe-proxy.mjs` | 12 个记忆工具 + 3 个技能工具路径/请求头/作用域透传/工作区覆盖/错误映射/空间断言 |
+| `probe/probe-apply.mjs` | `apply` 装配：16 个工具（12 记忆 + 3 技能 + ask）、无 `when`、召回+捕获订阅、关自动表单、降级、Config、召回信息投影注册、工作区+召回诊断两条路由 |
+| `probe/probe-proxy.mjs` | 12 个记忆工具 + 3 个技能工具路径/请求头/作用域透传/工作区覆盖/错误映射/空间断言、请求 trace（成功/失败/回调抛错） |
 | `probe/probe-ask.mjs` | 选项归一化、成功映射、服务端失败与不可达、无 `layer` |
-| `probe/probe-recall.mjs` | 三块独立请求（记忆/画像/技能）与各自开关、消息拆分、注入时机与去重、失败隔离 |
-| `probe/probe-client.mjs` | 设置页（假 `window` + 迷你 React）：字段、保存、开关、测试连接、降级 |
-| `probe/probe-workspace-api.mjs` | 宿主路由 `status`/`init`/`repair`、幂等与告警、连接迁移、服务端作用域解析 |
+| `probe/probe-recall.mjs` | 三块独立请求（记忆/画像/技能）与各自开关、消息拆分、注入时机与去重、失败隔离、召回信息投影折叠/软依赖注册、诊断上报（开关/API 请求/总开关关/三块全关）、诊断存储与路由 |
+| `probe/probe-client.mjs` | 设置页（假 `window` + 迷你 React）：字段、保存、开关、测试连接、降级；会话视图「召回信息」渲染（开关/API/组装结果三段、有数据/空态/等待态/诊断缺失/总开关关闭） |
+| `probe/probe-workspace-api.mjs` | 宿主路由 `status`/`init`/`repair`/`clear-connection`、`write` 的 `target:auto` 跨层更新/清空、幂等与告警、连接迁移/清理、服务端作用域解析 |
 | `probe/probe-workspace.mjs` | 三层配置、剥离与告警、零兼容、根判定、`.gitignore` 白名单、作用域、总开关 |
 | `probe/probe-capture.mjs` | 捕获事件聚合、注入过滤、冷启动、覆盖、失败节流 |
 | `probe/probe-toolname.mjs` | 工具名注册链（历史保留） |
@@ -366,6 +445,8 @@ share / write(space) / forget / soul 读写 / recall（作用域 + 画像）/ re
 - 改工具入参/出参 → 同步本文件 §1、`README.md` 工具表、`probe-proxy.mjs`、`probe-live.mjs`。
 - 改鉴权/空间/错误映射 → 同步 `lib/proxy.js`、本文件 §2、`probe-proxy.mjs`。
 - 改配置字段 → 同步 `index.js`、`client.js`、`lib/workspace-config.js`、本文件 §3/§6/§7、`probe-workspace.mjs`。
+- 改工作区写入/清空（`target:auto`、连接清理）→ 同步 `lib/workspace-write.js`、`client.js`、本文件 §6.2/§6.4、`probe-workspace-api.mjs`、`probe-client.mjs`。
 - 改召回注入 → 同步 `lib/recall.js`、本文件 §4、`probe-recall.mjs`、`probe-apply.mjs`。
+- 改召回信息投影/会话视图 → 同步 `lib/recall-projection.js`、`lib/recall-diagnostics.js`、`lib/recall.js`、`lib/proxy.js`（trace）、`client.js`、本文件 §4/§6/§9、`README.md`、`probe-recall.mjs`、`probe-client.mjs`、`probe-proxy.mjs`、`probe-apply.mjs`。
 - 改捕获事件 → 同步 `lib/capture.js`、`probe-capture.mjs`、服务端 `docs/capture.md`。
 - 服务端契约变化（路径/字段/错误码）→ 先对 `sg-mem-server/docs/client-api.md`，再改本仓库并跑 `probe/live-server.py`。

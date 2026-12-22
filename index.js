@@ -13,6 +13,8 @@
  * - 会话开始召回：每个顶层会话第一轮分别独立地调 `POST /api/v1/memory/recall`（记忆）、
  *   `POST /api/v1/memory/soul`（人物画像）与 `/api/v1/skills/*`（技能摘要），
  *   把三块内容作为独立上下文消息注入（`agent/pre-step`）；三块各有独立开关、失败互不影响；
+ * - 会话「召回信息」视图：宿主投影 `sgMemRecall` 从会话日志折出三类注入消息，
+ *   浏览器在会话视图 tab 里只读展示（`conversation.view`）；
  * - 对话自动捕获：`turn/end` 上报 `POST /api/v1/capture`。
  *
  * 鉴权：`Authorization: Bearer <API key>` + `X-SG-MEM-Space: <空间 ID>`（多空间密钥必填）。
@@ -29,6 +31,12 @@ import { createMemoryTools } from './lib/memory-tools.js'
 import { createProxy, DEFAULT_SERVER_URL } from './lib/proxy.js'
 import { createSkillTools } from './lib/skill-tools.js'
 import { registerRecallInjection } from './lib/recall.js'
+import {
+  RECALL_INFO_ROUTE,
+  createRecallDiagnosticsStore,
+  createRecallInfoHandler
+} from './lib/recall-diagnostics.js'
+import { registerRecallInfoProjection } from './lib/recall-projection.js'
 import { createWorkspaceHandler, WORKSPACE_ROUTE } from './lib/workspace-api.js'
 
 /** Cordis 行 id（必须保持 `decision`：浏览器侧 `configForms.get('decision')` 逐字依赖）。 */
@@ -67,6 +75,8 @@ export const inject = ['tools']
  */
 export function apply(ctx, config) {
   const proxy = createProxy({ config })
+  // 会话「召回信息」诊断：最近一次注入尝试的开关/API 请求与返回（只存宿主内存，不落盘）。
+  const recallDiagnostics = createRecallDiagnosticsStore()
 
   // 12 个记忆工具 + 3 个技能工具 + 1 个通用 ask：全部会话可见（服务端按密钥 grants 判可见范围）。
   for (const tool of [
@@ -78,7 +88,18 @@ export function apply(ctx, config) {
   }
 
   // 会话开始召回：第一轮第一步分别注入记忆 / 人物画像 / 技能摘要（各自失败只 warn，不阻断）。
-  ctx.effect(() => registerRecallInjection({ ctx, config, proxy, logger: console }), 'decision: recall injection')
+  ctx.effect(() => registerRecallInjection({
+    ctx,
+    config,
+    proxy,
+    logger: console,
+    onDiagnostics: (diagnostic) => {
+      recallDiagnostics.set(diagnostic)
+    }
+  }), 'decision: recall injection')
+
+  // 会话「召回信息」视图的数据来源：把注入的三类上下文消息从会话日志折成只读投影。
+  registerRecallInfoProjection({ ctx, logger: console })
 
   // 对话自动捕获：turn/end 上报 /api/v1/capture（服务端脱敏 + 落 JSONL）。
   ctx.effect(() => {
@@ -100,6 +121,14 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: handler
     }), 'decision: workspace config route')
+    // 会话「召回信息」视图读取宿主内存里的开关/API 请求与返回明细（只读）。
+    const recallInfoHandler = createRecallInfoHandler({ store: recallDiagnostics })
+    child.effect(() => child.connection.fetch.register({
+      path: RECALL_INFO_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: recallInfoHandler
+    }), 'decision: recall info route')
   })
 
   // 浏览器半边自绘「设置 → 简单记忆」页：声明期关掉本插件的自动表单。

@@ -31,6 +31,18 @@ window.__ModuleLoader__.load({
     const TAB_KIND = 'sg-mem-workspace'
     /** 全局面板的主列 key（侧栏图标 id 必须一致）。 */
     const PANEL_ID = 'sg-mem'
+    /** 会话视图「召回信息」的 tab id（也是 conversation.view 的 key）。 */
+    const RECALL_VIEW_ID = 'sg-mem-recall'
+    /** 宿主投影 key（lib/recall-projection.js 的 RECALL_INFO_PROJECTION_KEY）。 */
+    const RECALL_PROJECTION_KEY = 'sgMemRecall'
+    /** 宿主召回诊断接口（lib/recall-diagnostics.js 的 RECALL_INFO_ROUTE）。 */
+    const RECALL_INFO_ROUTE = '/api/sg-mem/recall-info'
+    /** 三类召回上下文（source.kind → 字典 key），顺序固定。 */
+    const RECALL_KINDS = [
+      { kind: 'sg-mem-recall', key: 'recallKindMemory' },
+      { kind: 'sg-mem-soul', key: 'recallKindSoul' },
+      { kind: 'sg-mem-skill', key: 'recallKindSkill' }
+    ]
 
     /** 两个面板共用的样式（class 名 sgm-*，颜色全走主题 token）。 */
     const PANEL_CSS = `
@@ -75,10 +87,87 @@ window.__ModuleLoader__.load({
 .sgm-side .sgm-field { margin-top: 5px; }
 .sgm-side .sgm-toggles { grid-template-columns: 1fr; }
 .sgm-root { display: inline-block; padding: 6px 9px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 12px; word-break: break-all; }
+.sgm-recall-view { display: block; flex: 1 0 auto; height: auto; min-height: 0; overflow: visible; overscroll-behavior: auto; padding-top: 24px; }
+.sgm-section-title { margin: 20px 0 0; font-size: 13px; font-weight: 600; letter-spacing: .2px; }
+.sgm-kv { display: grid; gap: 6px; margin-top: 10px; }
+.sgm-kv-row { display: flex; gap: 10px; align-items: baseline; }
+.sgm-kv-label { flex: 0 0 112px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.sgm-kv-value { min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; word-break: break-word; }
+.sgm-api-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.sgm-api-kind { font-size: 13px; font-weight: 600; }
+.sgm-api-meta { color: var(--dsw-alias-label-secondary); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.sgm-api-block { margin-top: 8px; }
+.sgm-api-block-title { color: var(--dsw-alias-label-secondary); font-size: 12px; margin-bottom: 4px; }
+.sgm-code { margin: 0; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; max-height: 320px; overflow: auto; }
+.sgm-badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 11.5px; white-space: nowrap; }
+.sgm-badge-ok { color: var(--dsw-alias-state-success-primary); }
+.sgm-badge-error { color: var(--dsw-alias-state-error-primary); }
+.sgm-recall-view .sgm-msg-error { color: var(--dsw-alias-state-error-primary); }
+.sgm-recall-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.sgm-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.6; }
+.sgm-recall-card { margin-top: 14px; }
+.sgm-recall-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.sgm-recall-kind { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.sgm-recall-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-brand-primary); flex: none; }
+.sgm-recall-count { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.sgm-recall-item { margin-top: 10px; }
+.sgm-recall-item + .sgm-recall-item { border-top: 1px solid var(--dsw-alias-border-l1); padding-top: 10px; }
+.sgm-recall-item-meta { color: var(--dsw-alias-label-secondary); font-size: 12px; margin-bottom: 6px; }
+.sgm-recall-text { margin: 0; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font-family: inherit; font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: auto; }
+.sgm-recall-missing { margin: 4px 0 0; }
 `
 
     const zh = {
       nav: '简单记忆',
+      recallTabTitle: '召回信息',
+      recallTitle: '会话召回信息',
+      recallSubtitle: '本会话开始时由 sg-mem 注入的上下文（来自会话日志，只读）：记忆召回、人物画像与可用技能摘要。',
+      recallKindMemory: '记忆召回',
+      recallKindSoul: '人物画像',
+      recallKindSkill: '技能摘要',
+      recallSummaryBlocks: '{n} 块已注入',
+      recallSummaryChars: '共 {n} 字符',
+      recallItemMetaTime: '注入时间 {time}',
+      recallItemMetaSeq: '日志 #{seq}',
+      recallItemMetaChars: '{n} 字符',
+      recallWaitingTitle: '等待宿主提供召回信息',
+      recallWaitingHint: '宿主还没有注册召回信息投影（sgMemRecall）。如果页面刷新后仍停在这里，请重启 dsh，让新版本的宿主插件生效。',
+      recallEmptyTitle: '本会话还没有召回信息',
+      recallEmptyHint: '只有顶层会话的第一轮第一步会注入；总开关或对应块的开关关闭、子代理会话、空轮次、请求失败时都不会出现。注入完成后，本页会显示当时送给模型的原文。',
+      recallMissingTitle: '本会话未注入的块',
+      recallNotInjected: '未注入（开关关闭、内容为空或请求失败）',
+      recallSwitchesTitle: '生效开关（本会话）',
+      recallApiTitle: 'API 请求与返回',
+      recallAssembledTitle: '组装结果（实际注入）',
+      recallDiagnosticsLoading: '正在读取本会话的开关与请求明细…',
+      recallDiagnosticsMissing: '宿主没有本会话的开关/请求明细：本会话的召回发生在旧版本插件，或宿主重启后诊断已丢失。下面仍会显示会话日志里的组装结果。',
+      recallDiagnosticsError: '请求明细接口不可用（宿主可能未加载新版，或接口调用失败）。下面仍会显示会话日志里的组装结果。',
+      recallDiagnosticsUnavailable: '缺少会话 id，无法读取开关与请求明细。',
+      recallSwitchMaster: '总开关',
+      recallSwitchScope: '召回策略',
+      recallSwitchPrompt: '检索词模板',
+      recallSwitchSoulLayer: '人物画像层',
+      recallSwitchSkills: '技能条数 / 预算',
+      recallSwitchProjectRoot: '项目根',
+      recallSwitchCwd: '工作目录',
+      recallSwitchProjectId: '项目标识',
+      recallSwitchMachineId: '本机标识',
+      recallSwitchSources: '配置来源',
+      recallSwitchWarnings: '配置告警',
+      recallSwitchNotSet: '（未设置）',
+      recallSwitchNone: '无',
+      recallSwitchMasterOff: '总开关已关闭，本会话没有注入任何上下文。',
+      recallApiOk: '成功',
+      recallApiFailed: '失败',
+      recallApiRequestBody: '请求体',
+      recallApiResponse: '返回',
+      recallApiNoBody: '（无请求体）',
+      recallApiNoResponse: '（无响应体）',
+      recallApiNoRequests: '本会话没有发起召回请求。',
+      recallApiSkippedMaster: '总开关关闭，未发起任何请求。',
+      recallApiSkippedAllOff: '记忆、人物画像、技能摘要三块开关全关，未发起任何请求。',
+      recallTruncated: '…（已截断，共 {n} 字符）',
+      recallRefresh: '刷新开关与请求明细',
       intro: 'sg-mem 的 DSH 客户端：记忆工具与 ask 都代理到 sg-mem 服务（API 密钥 + 空间）。这里是全局默认；工作区级配置在右侧栏「简单记忆 · 工作区」里改。',
       urlLabel: '服务地址（全局）',
       urlHint: 'sg-mem 后端地址，默认 http://127.0.0.1:31799。项目级地址写 <项目>/.ag-mem/config.local.json（可提交的 config.json 不生效）。连接是整组生效的：项目层只要写了 server.url，就整组用项目层的 url/密钥/空间，不会拿面板的密钥去连项目服务器。',
@@ -158,13 +247,20 @@ window.__ModuleLoader__.load({
       wsTabDescription: '管理当前工作区的 .ag-mem 配置：行为开关与连接组',
       wsPanelHint: '这里是工作区级配置（写 .ag-mem/config.json 与 config.local.json）。连接是整组生效的：本地层写了 server.url，就整组用本层的 url/密钥/空间，不会拿全局密钥去连本地服务器。',
       wsRefresh: '刷新',
-      wsBehavior: '行为开关（.ag-mem/config.json）',
+      wsBehavior: '行为开关（.ag-mem，含私有层覆盖）',
       wsConnectionSection: '连接（.ag-mem/config.local.json）',
       wsConnectionFrom: '{source} · {url} · 空间 {space}',
       wsKeySet: '已配置（留空 = 不改）',
       wsKeyUnset: '未配置',
-      wsNoLocalConnection: '这个工作区还没有 .ag-mem/config.local.json 连接配置（当前用全局面板或全局配置）。',
+      wsNoLocalConnection: '本工作区没有本地连接配置，上面是当前生效的配置。',
       wsAddLocalConnection: '新建本地连接',
+      wsSourcePanel: '全局面板',
+      wsEffectiveKey: '生效密钥',
+      wsKeyConfigured: '已配置',
+      wsCleanConnection: '清理连接配置',
+      wsCleanConnectionHint: '删除 .ag-mem/config.local.json 里的 server.*（地址/密钥/空间），其它行为配置保留；之后回落到生效的全局配置。',
+      wsCleanDone: '已清理本地连接配置，现在使用生效的全局配置。',
+      wsCleanFailed: '清理失败：',
       wsClearKey: '清除密钥',
       wsKeyGlobalOnly: '密钥来自全局面板（不在本工作区），请到「简单记忆」全局面板查看。',
       wsSaved: '已保存，立即生效。',
@@ -191,6 +287,55 @@ window.__ModuleLoader__.load({
 
     const en = {
       nav: 'Simple memory',
+      recallTabTitle: 'Recall info',
+      recallTitle: 'Session recall info',
+      recallSubtitle: 'Context injected by sg-mem at the start of this session (read-only, from the session log): recalled memories, persona profile, and available skill summaries.',
+      recallKindMemory: 'Memory recall',
+      recallKindSoul: 'Persona profile',
+      recallKindSkill: 'Skill summaries',
+      recallSummaryBlocks: '{n} blocks injected',
+      recallSummaryChars: '{n} characters total',
+      recallItemMetaTime: 'Injected {time}',
+      recallItemMetaSeq: 'Log #{seq}',
+      recallItemMetaChars: '{n} characters',
+      recallWaitingTitle: 'Waiting for host recall info',
+      recallWaitingHint: 'The host has not registered the recall-info projection (sgMemRecall) yet. If this page still shows this after a refresh, restart dsh so the new host plugin takes effect.',
+      recallEmptyTitle: 'No recall info in this session yet',
+      recallEmptyHint: 'Only the first step of the first turn of a top-level session injects recall. Nothing appears when the master switch or a block switch is off, for a subagent session, for an empty turn, or when the request fails. Once injected, this page shows the exact text sent to the model.',
+      recallMissingTitle: 'Blocks not injected in this session',
+      recallNotInjected: 'Not injected (switch off, empty content, or request failed)',
+      recallSwitchesTitle: 'Effective switches (this session)',
+      recallApiTitle: 'API requests & responses',
+      recallAssembledTitle: 'Assembled result (actually injected)',
+      recallDiagnosticsLoading: 'Reading this session’s switches and request details…',
+      recallDiagnosticsMissing: 'The host has no switch/request details for this session: its recall ran on an older plugin version, or the host restarted and the diagnostics were lost. The assembled result from the session log is still shown below.',
+      recallDiagnosticsError: 'The request-details endpoint is unavailable (the host may not have loaded the new version, or the call failed). The assembled result from the session log is still shown below.',
+      recallDiagnosticsUnavailable: 'No session id, so switches and request details cannot be read.',
+      recallSwitchMaster: 'Master switch',
+      recallSwitchScope: 'Recall scope strategy',
+      recallSwitchPrompt: 'Recall query template',
+      recallSwitchSoulLayer: 'Persona profile layer',
+      recallSwitchSkills: 'Skill count / budget',
+      recallSwitchProjectRoot: 'Project root',
+      recallSwitchCwd: 'Working directory',
+      recallSwitchProjectId: 'Project id',
+      recallSwitchMachineId: 'Machine id',
+      recallSwitchSources: 'Config sources',
+      recallSwitchWarnings: 'Config warnings',
+      recallSwitchNotSet: '(not set)',
+      recallSwitchNone: 'none',
+      recallSwitchMasterOff: 'The master switch is off; nothing was injected into this session.',
+      recallApiOk: 'OK',
+      recallApiFailed: 'Failed',
+      recallApiRequestBody: 'Request body',
+      recallApiResponse: 'Response',
+      recallApiNoBody: '(no request body)',
+      recallApiNoResponse: '(no response body)',
+      recallApiNoRequests: 'No recall requests were made in this session.',
+      recallApiSkippedMaster: 'Master switch off; no request was made.',
+      recallApiSkippedAllOff: 'Memory, persona profile and skill summaries are all off; no request was made.',
+      recallTruncated: '… (truncated; {n} characters total)',
+      recallRefresh: 'Refresh switches & request details',
       intro: 'DSH client for sg-mem: memory tools and ask proxy to the sg-mem service (API key + space). These are global defaults; workspace-level config lives in the right sidebar “Simple memory · Workspace”.',
       urlLabel: 'Service URL (global)',
       urlHint: 'sg-mem backend address, default http://127.0.0.1:31799. Project overrides go in <project>/.ag-mem/config.local.json (the committable config.json is stripped). A connection is atomic: once a project layer sets server.url, its url/key/space are used as one group, never mixed with the panel key.',
@@ -270,13 +415,20 @@ window.__ModuleLoader__.load({
       wsTabDescription: 'Manage this workspace’s .ag-mem config: behaviour switches and the connection group',
       wsPanelHint: 'Workspace-level config (writes .ag-mem/config.json and config.local.json). A connection is atomic: once this layer sets server.url, its url/key/space are used as one group and the global key is never sent to it.',
       wsRefresh: 'Refresh',
-      wsBehavior: 'Behaviour (.ag-mem/config.json)',
+      wsBehavior: 'Behaviour (.ag-mem, including local overrides)',
       wsConnectionSection: 'Connection (.ag-mem/config.local.json)',
       wsConnectionFrom: '{source} · {url} · space {space}',
       wsKeySet: 'set (leave empty to keep)',
       wsKeyUnset: 'not set',
-      wsNoLocalConnection: 'This workspace has no .ag-mem/config.local.json connection yet (currently using the global panel/config).',
+      wsNoLocalConnection: 'No local connection in this workspace; the effective config is shown above.',
       wsAddLocalConnection: 'Add local connection',
+      wsSourcePanel: 'global panel',
+      wsEffectiveKey: 'Effective key',
+      wsKeyConfigured: 'set',
+      wsCleanConnection: 'Clear connection config',
+      wsCleanConnectionHint: 'Removes server.* (URL/key/space) from .ag-mem/config.local.json; other behaviour settings are kept. Falls back to the effective global config.',
+      wsCleanDone: 'Local connection config cleared; the effective global config is now used.',
+      wsCleanFailed: 'Clear failed: ',
       wsClearKey: 'Clear key',
       wsKeyGlobalOnly: 'The key comes from the global panel, not this workspace; view it in “Simple memory”.',
       wsSaved: 'Saved. Applied immediately.',
@@ -336,6 +488,15 @@ window.__ModuleLoader__.load({
         label: () => t('nav')
       }, SimpleMemoryIcon))
 
+      // 会话视图「召回信息」：会话 tab 行里的只读页，数据来自宿主投影 sgMemRecall。
+      ctx.slots.inject('conversation.view', () => ctx.slots.register({
+        name: 'conversation.view',
+        id: RECALL_VIEW_ID,
+        order: 50,
+        locale: NS,
+        label: () => t('recallTabTitle')
+      }, makeRecallView(ctx)))
+
       // 右栏「简单记忆 · 工作区」：工作区级配置（.ag-mem 两层的读写）。
       // 侧栏标签体系由 dsh-client-ui-sidebar-right 提供；没有它就只保留全局面板。
       /** 在持有 `sidebarRightTabs` 的上下文里注册 tab 类型 + body。 */
@@ -371,6 +532,251 @@ window.__ModuleLoader__.load({
         ctx.inject(['sidebarRightTabs'], (child) => registerPanel(child))
       } else {
         ctx.effect(() => registerPanel(ctx), 'decision: workspace panel tab')
+      }
+    }
+
+    /** 会话视图「召回信息」：开关/API 诊断（宿主内存）+ 三类注入上下文原文（会话日志投影）。 */
+    function makeRecallView(ctx) {
+      const t = ctx.locale.bind(NS)
+      const jsonText = (value, max = 20000) => {
+        let text
+        try {
+          text = JSON.stringify(value, null, 2)
+        } catch {
+          text = String(value)
+        }
+        if (typeof text !== 'string') text = String(text)
+        if (text.length <= max) return text
+        return `${text.slice(0, max)}\n${t('recallTruncated', { n: text.length })}`
+      }
+      const switchText = (value) => value === true ? t('on') : t('off')
+      const scopeText = (mode) => mode === 'workspace'
+        ? t('scopeModeWorkspace')
+        : mode === 'full' ? t('scopeModeFull') : t('scopeModeMixed')
+      const soulLayerText = (layer) => layer === 'space' ? t('soulSpace') : t('soulSelf')
+      const requestKindText = (kind) => kind === 'memory'
+        ? t('recallKindMemory')
+        : kind === 'soul' ? t('recallKindSoul') : kind === 'skills' ? t('recallKindSkill') : String(kind)
+      return function RecallInfoView({ useProjection, sessionId }) {
+        const info = typeof useProjection === 'function' ? useProjection(RECALL_PROJECTION_KEY) : undefined
+        const items = Array.isArray(info?.items)
+          ? info.items.filter((item) => item !== null && typeof item === 'object')
+          : []
+        const [diagnostics, setDiagnostics] = React.useState(null)
+        const [diagnosticsState, setDiagnosticsState] = React.useState('loading')
+        const [refreshToken, setRefreshToken] = React.useState(0)
+        React.useEffect(() => {
+          let cancelled = false
+          const id = typeof sessionId === 'string' ? sessionId : ''
+          if (id === '') {
+            setDiagnostics(null)
+            setDiagnosticsState('unavailable')
+            return () => { cancelled = true }
+          }
+          setDiagnosticsState('loading')
+          fetch(RECALL_INFO_ROUTE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: id })
+          })
+            .then(async (response) => {
+              let payload = null
+              try {
+                payload = await response.json()
+              } catch {
+                payload = null
+              }
+              if (!response.ok || payload?.ok !== true) {
+                throw new Error(typeof payload?.message === 'string' ? payload.message : `HTTP ${response.status}`)
+              }
+              return payload
+            })
+            .then((payload) => {
+              if (cancelled) return
+              setDiagnostics(payload.diagnostics ?? null)
+              setDiagnosticsState('ready')
+            })
+            .catch(() => {
+              if (cancelled) return
+              setDiagnostics(null)
+              setDiagnosticsState('error')
+            })
+          return () => { cancelled = true }
+        }, [sessionId, items.length, refreshToken])
+
+        const charsOf = (list) => list.reduce((sum, item) => sum + (typeof item.text === 'string' ? item.text.length : 0), 0)
+        const timeText = (time) => {
+          if (typeof time !== 'number' || !Number.isFinite(time) || time <= 0) return ''
+          try {
+            return new Date(time).toLocaleString()
+          } catch {
+            return new Date(time).toISOString()
+          }
+        }
+        const blocks = RECALL_KINDS.map((definition) => ({
+          kind: definition.kind,
+          label: t(definition.key),
+          items: items.filter((item) => item.kind === definition.kind)
+        }))
+        const present = blocks.filter((block) => block.items.length > 0)
+        const missing = blocks.filter((block) => block.items.length === 0)
+        const totalChars = present.reduce((sum, block) => sum + charsOf(block.items), 0)
+        const totalItems = present.reduce((sum, block) => sum + block.items.length, 0)
+
+        const sections = []
+        const diagnosticsReady = diagnosticsState === 'ready' && diagnostics !== null
+        if (!diagnosticsReady) {
+          const statusText = diagnosticsState === 'error'
+            ? t('recallDiagnosticsError')
+            : diagnosticsState === 'unavailable'
+              ? t('recallDiagnosticsUnavailable')
+              : diagnosticsState === 'ready'
+                ? t('recallDiagnosticsMissing')
+                : t('recallDiagnosticsLoading')
+          sections.push(h('h2', { key: 'diagnostics-title', className: 'sgm-section-title' }, t('recallSwitchesTitle')))
+          sections.push(h('div', { key: 'diagnostics-card', className: 'sgm-card' },
+            h('p', { className: 'sgm-hint', style: { margin: 0 } }, statusText)))
+        } else {
+          const switches = diagnostics.switches !== null && typeof diagnostics.switches === 'object' ? diagnostics.switches : {}
+          const rows = []
+          const addRow = (label, value) => {
+            rows.push(h('div', { key: `row-${rows.length}`, className: 'sgm-kv-row' },
+              h('span', { className: 'sgm-kv-label' }, label),
+              h('span', { className: 'sgm-kv-value' }, value)))
+          }
+          addRow(t('recallSwitchMaster'), switchText(switches.enabled))
+          const applied = switches.applied !== null && typeof switches.applied === 'object' ? switches.applied : {}
+          addRow(t('recallKindMemory'), switchText(applied.memory))
+          addRow(t('recallKindSoul'), switchText(applied.soul))
+          addRow(t('recallKindSkill'), switchText(applied.skills))
+          addRow(t('recallSwitchScope'), scopeText(switches.recallScopeMode))
+          if (typeof switches.recallQueryPrompt === 'string' && switches.recallQueryPrompt.trim() !== '') {
+            addRow(t('recallSwitchPrompt'), switches.recallQueryPrompt)
+          }
+          addRow(t('recallSwitchSoulLayer'), soulLayerText(switches.soulLayer))
+          addRow(t('recallSwitchSkills'), `${switches.skillsLimit ?? '?'} / ${switches.skillsBudgetChars ?? '?'}`)
+          addRow(t('recallSwitchProjectRoot'), typeof switches.projectRoot === 'string' && switches.projectRoot !== '' ? switches.projectRoot : t('recallSwitchNotSet'))
+          addRow(t('recallSwitchCwd'), typeof switches.cwd === 'string' && switches.cwd !== '' ? switches.cwd : t('recallSwitchNotSet'))
+          if (typeof switches.projectId === 'string' && switches.projectId !== '') addRow(t('recallSwitchProjectId'), switches.projectId)
+          if (typeof switches.machineId === 'string' && switches.machineId !== '') addRow(t('recallSwitchMachineId'), switches.machineId)
+          const sources = Array.isArray(switches.configSources) ? switches.configSources : []
+          addRow(t('recallSwitchSources'), sources.length > 0 ? sources.join(' · ') : t('recallSwitchNone'))
+          const warnings = Array.isArray(switches.warnings) ? switches.warnings : []
+          if (warnings.length > 0) addRow(t('recallSwitchWarnings'), warnings.join('；'))
+          sections.push(h('h2', { key: 'switches-title', className: 'sgm-section-title' }, t('recallSwitchesTitle')))
+          sections.push(h('div', { key: 'switches-card', className: 'sgm-card' },
+            switches.enabled === false
+              ? h('p', { className: 'sgm-hint', style: { margin: '0 0 8px' } }, t('recallSwitchMasterOff'))
+              : null,
+            h('div', { className: 'sgm-kv' }, rows)))
+
+          sections.push(h('h2', { key: 'api-title', className: 'sgm-section-title' }, t('recallApiTitle')))
+          const requestOrder = { memory: 0, soul: 1, skills: 2 }
+          const requests = (Array.isArray(diagnostics.requests) ? diagnostics.requests : [])
+            .filter((request) => request !== null && typeof request === 'object')
+            .sort((left, right) => (requestOrder[left.kind] ?? 9) - (requestOrder[right.kind] ?? 9))
+          if (requests.length === 0) {
+            const skippedText = diagnostics.skipped === 'master-off'
+              ? t('recallApiSkippedMaster')
+              : diagnostics.skipped === 'all-blocks-off'
+                ? t('recallApiSkippedAllOff')
+                : t('recallApiNoRequests')
+            sections.push(h('div', { key: 'api-empty', className: 'sgm-card' },
+              h('p', { className: 'sgm-hint', style: { margin: 0 } }, skippedText)))
+          } else {
+            requests.forEach((request, index) => {
+              const ok = request.ok !== false && (request.error === null || request.error === undefined)
+              const metaParts = []
+              if (typeof request.method === 'string' && request.method !== '') metaParts.push(request.method)
+              if (typeof request.path === 'string' && request.path !== '') metaParts.push(request.path)
+              if (typeof request.status === 'number') metaParts.push(`HTTP ${request.status}`)
+              if (typeof request.durationMs === 'number') metaParts.push(`${request.durationMs} ms`)
+              const hasResponse = request.response !== undefined && request.response !== null
+              const responseShown = hasResponse
+                ? jsonText(request.response)
+                : (typeof request.responseText === 'string' && request.responseText !== ''
+                  ? request.responseText
+                  : (typeof request.error === 'string' && request.error !== '' ? request.error : t('recallApiNoResponse')))
+              sections.push(h('div', { key: `api-${index}`, className: 'sgm-card sgm-recall-card' },
+                h('div', { className: 'sgm-api-head' },
+                  h('span', { className: 'sgm-api-kind' }, requestKindText(request.kind)),
+                  h('span', { className: `sgm-badge ${ok ? 'sgm-badge-ok' : 'sgm-badge-error'}` }, ok ? t('recallApiOk') : t('recallApiFailed'))),
+                metaParts.length > 0 ? h('div', { className: 'sgm-api-meta' }, metaParts.join(' · ')) : null,
+                h('div', { className: 'sgm-api-block' },
+                  h('div', { className: 'sgm-api-block-title' }, t('recallApiRequestBody')),
+                  h('pre', { className: 'sgm-code' },
+                    request.requestBody === null || request.requestBody === undefined
+                      ? t('recallApiNoBody')
+                      : jsonText(request.requestBody))),
+                h('div', { className: 'sgm-api-block' },
+                  h('div', { className: 'sgm-api-block-title' }, t('recallApiResponse')),
+                  h('pre', { className: 'sgm-code' }, responseShown)),
+                typeof request.error === 'string' && request.error !== '' && hasResponse
+                  ? h('p', { className: 'sgm-msg sgm-msg-error', style: { margin: '8px 0 0' } }, request.error)
+                  : null))
+            })
+          }
+        }
+
+        const assembled = []
+        if (info === undefined) {
+          assembled.push(h('div', { key: 'waiting', className: 'sgm-card' },
+            h('h2', { className: 'sgm-card-title' }, t('recallWaitingTitle')),
+            h('p', { className: 'sgm-hint', style: { margin: '6px 0 0' } }, t('recallWaitingHint'))))
+        } else if (present.length === 0) {
+          assembled.push(h('div', { key: 'empty', className: 'sgm-card' },
+            h('h2', { className: 'sgm-card-title' }, t('recallEmptyTitle')),
+            h('p', { className: 'sgm-hint', style: { margin: '6px 0 0' } }, t('recallEmptyHint'))))
+        } else {
+          for (const block of present) {
+            assembled.push(h('section', { key: block.kind, className: 'sgm-card sgm-recall-card' },
+              h('div', { className: 'sgm-recall-head' },
+                h('span', { className: 'sgm-recall-kind' },
+                  h('span', { className: 'sgm-recall-dot', 'aria-hidden': true }),
+                  block.label),
+                h('span', { className: 'sgm-recall-count' },
+                  `${t('recallSummaryBlocks', { n: block.items.length })} · ${t('recallSummaryChars', { n: charsOf(block.items) })}`)),
+              block.items.map((item, index) => {
+                const time = timeText(item.time)
+                const chars = typeof item.text === 'string' ? item.text.length : 0
+                const meta = [
+                  time === '' ? '' : t('recallItemMetaTime', { time }),
+                  t('recallItemMetaSeq', { seq: item.seq ?? 0 }),
+                  t('recallItemMetaChars', { n: chars })
+                ].filter((part) => part !== '').join(' · ')
+                return h('div', { key: item.seq ?? index, className: 'sgm-recall-item' },
+                  h('div', { className: 'sgm-recall-item-meta' }, meta),
+                  h('div', { className: 'sgm-recall-text' }, typeof item.text === 'string' ? item.text : ''))
+              })))
+          }
+          if (missing.length > 0) {
+            assembled.push(h('div', { key: 'missing', className: 'sgm-card' },
+              h('h2', { className: 'sgm-card-title' }, t('recallMissingTitle')),
+              missing.map((block) => h('p', { key: block.kind, className: 'sgm-hint sgm-recall-missing' },
+                `${block.label} · ${t('recallNotInjected')}`))))
+          }
+        }
+        sections.push(h('h2', { key: 'assembled-title', className: 'sgm-section-title' }, t('recallAssembledTitle')))
+        sections.push(...assembled)
+
+        return h('div', { className: 'sgm sgm-page sgm-recall-view' },
+          h('style', { key: 'css' }, PANEL_CSS),
+          h('div', { className: 'sgm-body' },
+            h('div', { className: 'sgm-head' },
+              h('h1', { className: 'sgm-title' }, t('recallTitle')),
+              h('p', { className: 'sgm-sub' }, t('recallSubtitle')),
+              h('button', {
+                type: 'button',
+                className: 'sgm-btn',
+                style: { marginTop: '10px' },
+                onClick: () => setRefreshToken((value) => value + 1)
+              }, t('recallRefresh'))),
+            info !== undefined && present.length > 0
+              ? h('div', { className: 'sgm-recall-summary' },
+                h('span', { className: 'sgm-pill' }, t('recallSummaryBlocks', { n: totalItems })),
+                h('span', { className: 'sgm-pill' }, t('recallSummaryChars', { n: totalChars })))
+              : null,
+            sections))
       }
     }
 
@@ -625,6 +1031,15 @@ window.__ModuleLoader__.load({
         /** 本地层没有连接数据时默认收起输入框；点了「新建本地连接」才展开。 */
         const [showConnectionForm, setShowConnectionForm] = React.useState(false)
 
+        // 没有文件层连接组时，真正生效的是全局面板（插件 Config）；订阅它的快照只读展示。
+        const globalForm = typeof ctx.configForms?.get === 'function' ? ctx.configForms.get('decision') : null
+        const globalSnapshot = React.useSyncExternalStore(
+          (listener) => (typeof globalForm?.subscribe === 'function' ? globalForm.subscribe(listener) : () => {}),
+          () => (typeof globalForm?.getSnapshot === 'function'
+            ? globalForm.getSnapshot()
+            : { status: 'unavailable', value: {} })
+        )
+
         /** 调宿主路由（同源 fetch；失败给可读文案）。 */
         const call = React.useCallback(async (body) => {
           try {
@@ -665,6 +1080,7 @@ window.__ModuleLoader__.load({
         const load = React.useCallback(async (body) => {
           setLoading(true)
           setMessage(null)
+          setShowConnectionForm(false)
           const next = await call({ action: 'status', ...body })
           setLoading(false)
           if (next?.ok === true) {
@@ -692,7 +1108,11 @@ window.__ModuleLoader__.load({
           if (root === '') return
           setBusy(true)
           setMessage(null)
-          const json = await call({ action: 'write', root, target, values: { [key]: value } })
+          /** 行为字段清空 = 删除两层里的该键；连接字段仍按原样写私有层。 */
+          const payload = target === 'auto' && typeof value === 'string' && value.trim() === ''
+            ? { action: 'write', root, target, values: {}, unset: [key] }
+            : { action: 'write', root, target, values: { [key]: value } }
+          const json = await call(payload)
           setBusy(false)
           if (json?.ok === true) {
             if (json.status) {
@@ -723,6 +1143,27 @@ window.__ModuleLoader__.load({
             setMessage({ kind: 'ok', text: t('wsSaved') })
           } else {
             setMessage({ kind: 'error', text: String(json?.message ?? t('wsUnavailable')) })
+          }
+        }
+
+        /** 一键清理本地连接配置（server.*）；空文件由宿主删除，之后回落到全局/面板配置。 */
+        const cleanConnection = async () => {
+          if (root === '') return
+          setBusy(true)
+          setMessage(null)
+          const json = await call({ action: 'clear-connection', root })
+          setBusy(false)
+          if (json?.status) {
+            setStatus(json.status)
+            fill(json.status)
+            setShowConnectionForm(false)
+            setShowKey(false)
+            setRevealed(false)
+          }
+          if (json?.ok === true) {
+            setMessage({ kind: 'ok', text: t('wsCleanDone') })
+          } else {
+            setMessage({ kind: 'error', text: `${t('wsCleanFailed')}${String(json?.message ?? t('wsUnavailable'))}` })
           }
         }
 
@@ -839,18 +1280,18 @@ window.__ModuleLoader__.load({
         }[key] ?? key)
 
         const behaviorRows = [
-          ['enabled', boolControl('enabled', 'config')],
-          ['capture.enabled', boolControl('capture.enabled', 'config')],
-          ['recall.enabled', boolControl('recall.enabled', 'config')],
-          ['recall.scope_mode', selectControl('recall.scope_mode', 'config', [
+          ['enabled', boolControl('enabled', 'auto')],
+          ['capture.enabled', boolControl('capture.enabled', 'auto')],
+          ['recall.enabled', boolControl('recall.enabled', 'auto')],
+          ['recall.scope_mode', selectControl('recall.scope_mode', 'auto', [
             ['workspace', 'scopeModeWorkspace'], ['mixed', 'scopeModeMixed'], ['full', 'scopeModeFull']
           ])],
-          ['soul.enabled', boolControl('soul.enabled', 'config')],
-          ['soul.layer', selectControl('soul.layer', 'config', [['self', 'soulSelf'], ['space', 'soulSpace']])],
-          ['skills.enabled', boolControl('skills.enabled', 'config')],
-          ['project.id', textControl('project.id', 'config')],
-          ['machine.id', textControl('machine.id', 'config')],
-          ['recall.query_prompt', textControl('recall.query_prompt', 'config')]
+          ['soul.enabled', boolControl('soul.enabled', 'auto')],
+          ['soul.layer', selectControl('soul.layer', 'auto', [['self', 'soulSelf'], ['space', 'soulSpace']])],
+          ['skills.enabled', boolControl('skills.enabled', 'auto')],
+          ['project.id', textControl('project.id', 'auto')],
+          ['machine.id', textControl('machine.id', 'auto')],
+          ['recall.query_prompt', textControl('recall.query_prompt', 'auto')]
         ].map(([key, control]) => narrowRow(
           key,
           control !== null && control !== undefined && control.props?.className === 'sgm-toggle'
@@ -859,11 +1300,11 @@ window.__ModuleLoader__.load({
           control
         ))
 
-        const localConnection = status?.connection?.source === 'local' ? status.connection : null
-        const hasLocalData = (typeof status?.paths?.local === 'string' && status.paths.local !== '')
-          || localConnection !== null
+        // 只有私有层真的写了连接值（url/密钥/空间）才算「有本地连接配置」；
+        // 文件存在但只剩行为开关、或 init --with-local 的空骨架，都按没有处理。
+        const hasLocalData = status?.localServer?.configured === true
         const showConnectionInputs = hasLocalData || showConnectionForm
-        const keyPresent = localConnection !== null && localConnection.hasApiKey === true
+        const keyPresent = status?.localServer?.hasApiKey === true
         const connectionRows = [
           narrowRow('server.url', t('fieldUrl'), textControl('server.url', 'local')),
           narrowRow('server.api_key', t('fieldKey'),
@@ -930,15 +1371,28 @@ window.__ModuleLoader__.load({
         ]
 
         const conn = status?.connection ?? null
-        const sourceLabel = conn === null ? '' : ({
-          global: 'wsSourceGlobal', workspace: 'wsSourceWorkspace', local: 'wsSourceLocal'
-        }[conn.source] ?? 'wsSourceLocal')
-        const connectionLine = conn === null
-          ? t('wsConnNone')
-          : t('wsConnectionFrom')
-              .replace('{source}', t(sourceLabel))
-              .replace('{url}', String(conn.baseURL ?? '—'))
-              .replace('{space}', typeof conn.spaceId === 'string' && conn.spaceId !== '' ? conn.spaceId : t('wsConnNoSpace'))
+        const panelValue = globalSnapshot?.value ?? {}
+        const panelUrl = typeof panelValue.serverURL === 'string' ? panelValue.serverURL.trim() : ''
+        const panelKey = typeof panelValue.apiKey === 'string' ? panelValue.apiKey.trim() : ''
+        const panelSpace = typeof panelValue.spaceId === 'string' ? panelValue.spaceId.trim() : ''
+        // 生效值：有文件层连接组（local/global）用它（整组，不跨层拼），否则用全局面板配置。
+        const effectiveSource = conn === null ? 'panel' : conn.source
+        const effectiveUrl = conn === null ? panelUrl : String(conn.baseURL ?? '')
+        const effectiveSpace = conn === null
+          ? panelSpace
+          : (typeof conn.spaceId === 'string' ? conn.spaceId : '')
+        const effectiveHasKey = conn === null ? panelKey !== '' : conn.hasApiKey === true
+        const effectiveKey = conn === null ? maskKey(panelKey) : String(conn.apiKey ?? '')
+        const sourceLabel = ({
+          global: 'wsSourceGlobal', workspace: 'wsSourceWorkspace', local: 'wsSourceLocal', panel: 'wsSourcePanel'
+        }[effectiveSource] ?? 'wsSourcePanel')
+        const connectionLine = t('wsConnectionFrom')
+          .replace('{source}', t(sourceLabel))
+          .replace('{url}', effectiveUrl === '' ? '—' : effectiveUrl)
+          .replace('{space}', effectiveSpace === '' ? t('wsConnNoSpace') : effectiveSpace)
+        const effectiveKeyLine = `${t('wsEffectiveKey')}：${effectiveHasKey
+          ? (effectiveKey === '' ? t('wsKeyConfigured') : `${t('wsKeyConfigured')}（${effectiveKey}）`)
+          : t('wsKeyUnset')}`
 
         const canRepair = status !== null && status.found === true
           && ((Array.isArray(status.notes) && status.notes.length > 0)
@@ -996,25 +1450,42 @@ window.__ModuleLoader__.load({
             : null,
           status !== null && status.found === true
             ? h('section', { className: 'sgm-card' },
-                h('h3', { className: 'sgm-card-title' }, t('wsBehavior')),
-                behaviorRows,
-                h('h3', { className: 'sgm-card-title', style: { marginTop: '14px' } }, t('wsConnectionSection')),
-                h('p', { className: 'sgm-hint', style: { margin: '4px 0 0' } }, t('wsConnectionFrom')
-                  .replace('{source}', conn === null ? t('wsConnNone') : t(sourceLabel))
-                  .replace('{url}', conn === null ? '—' : String(conn.baseURL ?? '—'))
-                  .replace('{space}', conn === null ? '—' : (typeof conn.spaceId === 'string' && conn.spaceId !== '' ? conn.spaceId : t('wsConnNoSpace')))),
-                showConnectionInputs
-                  ? connectionRows
-                  : h('div', { className: 'sgm-card-footer', style: { marginTop: '10px' } },
-                    h('span', { className: 'sgm-hint' }, t('wsNoLocalConnection')),
-                    h('button', {
-                      type: 'button',
-                      disabled: busy,
-                      className: 'sgm-btn',
-                      onClick: () => setShowConnectionForm(true)
-                    }, t('wsAddLocalConnection'))))
+              h('h3', { className: 'sgm-card-title' }, t('wsBehavior')),
+              behaviorRows,
+              h('h3', { className: 'sgm-card-title', style: { marginTop: '14px' } }, t('wsConnectionSection')),
+              h('p', { className: 'sgm-hint', style: { margin: '4px 0 0' } }, connectionLine),
+              h('p', { className: 'sgm-hint', style: { margin: '2px 0 0' } }, effectiveKeyLine),
+              showConnectionInputs
+                ? connectionRows
+                : h('div', { className: 'sgm-card-footer', style: { marginTop: '10px' } },
+                  h('span', { className: 'sgm-hint' }, t('wsNoLocalConnection')),
+                  h('button', {
+                    type: 'button',
+                    disabled: busy,
+                    className: 'sgm-btn',
+                    onClick: () => setShowConnectionForm(true)
+                  }, t('wsAddLocalConnection'))),
+              hasLocalData
+                ? h('div', { className: 'sgm-card-footer', style: { marginTop: '10px' } },
+                  h('button', {
+                    type: 'button',
+                    disabled: busy,
+                    className: 'sgm-btn',
+                    onClick: () => { void cleanConnection() }
+                  }, t('wsCleanConnection')),
+                  h('span', { className: 'sgm-hint' }, t('wsCleanConnectionHint')))
+                : null
+            )
             : null)
       }
+    }
+
+    /** 密钥打码（只给只读的「生效配置」摘要看，不回明文）。 */
+    function maskKey(value) {
+      const text = typeof value === 'string' ? value.trim() : ''
+      if (text === '') return ''
+      if (text.length <= 8) return '***'
+      return `${text.slice(0, 4)}…${text.slice(-4)}`
     }
 
     /** 密钥可见性图标：睁眼/闭眼（细线风格，跟随文字颜色）。 */

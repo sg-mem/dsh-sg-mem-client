@@ -51,6 +51,7 @@ function makeCtx({ withSettings = true } = {}) {
   let configureCalls = 0
   const handlers = new Map()
   const routes = []
+  const projections = []
   const ctx = {
     fiber: { marker: 'root' },
     on(event, handler) {
@@ -95,11 +96,17 @@ function makeCtx({ withSettings = true } = {}) {
               return () => Promise.resolve()
             }
           }
+        },
+        sessionProjections: {
+          register(definition) {
+            projections.push(definition)
+            return { dispose: async () => {} }
+          }
         }
       })
     }
   }
-  return { ctx, state: () => ({ registrations, effects, disposers, configureCalls, handlers, routes }) }
+  return { ctx, state: () => ({ registrations, effects, disposers, configureCalls, handlers, routes, projections }) }
 }
 
 const work = await mkdtemp(join(tmpdir(), 'sg-mem-apply-'))
@@ -108,7 +115,7 @@ process.env.DSH_HOME = join(work, 'home')
 // #region 1. 装配与工具
 const { ctx, state } = makeCtx()
 apply(ctx, fakeConfig())
-const { registrations, effects, disposers, configureCalls, handlers, routes } = state()
+const { registrations, effects, disposers, configureCalls, handlers, routes, projections } = state()
 
 check(name === 'decision', '1a 行 id 是 decision', name)
 check(JSON.stringify(inject) === '["tools"]', '1b 只硬依赖 tools', JSON.stringify(inject))
@@ -134,10 +141,17 @@ check(effects.some((label) => typeof label === 'string' && label.includes('captu
 check(effects.filter((label) => typeof label === 'string' && label.includes('tool ')).length === 16, '2d 每个工具一个 effect', String(effects.length))
 check(effects.some((label) => typeof label === 'string' && label.includes('recall injection')), '2f 召回注入挂在 effect 上')
 // 工作区配置路由（浏览器 → 宿主）：设置页的「读取配置 / 初始化本项目」走它。
-check(routes.length === 1, '2g 注册了一条工作区配置路由', String(routes.length))
-check(routes[0]?.path === '/api/sg-mem/workspace', '2h 路由路径正确', routes[0]?.path)
-check(JSON.stringify(routes[0]?.methods) === '["POST"]', '2i 只接受 POST', JSON.stringify(routes[0]?.methods))
-check(routes[0]?.requestBody === 'buffered' && typeof routes[0]?.fetch === 'function', '2j buffered + fetch 处理器', String(routes[0]?.requestBody))
+const workspaceRoute = routes.find((route) => route.path === '/api/sg-mem/workspace')
+const recallInfoRoute = routes.find((route) => route.path === '/api/sg-mem/recall-info')
+check(routes.length === 2, '2g 注册了两条宿主路由（工作区 + 召回诊断）', String(routes.length))
+check(workspaceRoute !== undefined, '2h 工作区路由路径正确', JSON.stringify(routes.map((route) => route.path)))
+check(JSON.stringify(workspaceRoute?.methods) === '["POST"]', '2i 只接受 POST', JSON.stringify(workspaceRoute?.methods))
+check(workspaceRoute?.requestBody === 'buffered' && typeof workspaceRoute?.fetch === 'function', '2j buffered + fetch 处理器', String(workspaceRoute?.requestBody))
+check(JSON.stringify(recallInfoRoute?.methods) === '["POST"]' && recallInfoRoute?.requestBody === 'buffered'
+  && typeof recallInfoRoute?.fetch === 'function', '2j1 召回诊断路由只接受 POST 且 buffered', JSON.stringify(recallInfoRoute))
+// 会话「召回信息」投影：宿主注册 sgMemRecall，供浏览器会话视图读取（软依赖 sessionProjections）。
+check(projections.length === 1 && projections[0]?.key === 'sgMemRecall', '2k 注册会话召回信息投影', JSON.stringify(projections.map((item) => item.key)))
+check(projections[0]?.wire?.summary === false, '2l 投影不进会话列表 summary', String(projections[0]?.wire?.summary))
 // #endregion
 
 // #region 3. Config

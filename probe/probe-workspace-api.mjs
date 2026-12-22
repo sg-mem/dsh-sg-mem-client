@@ -96,6 +96,8 @@ process.env.XDG_CONFIG_HOME = join(work, 'xdg')
     '2h2 status 带整组连接信息（来源 local）', JSON.stringify(json.connection))
   check(json.connection?.hasApiKey === true && json.connection?.apiKey !== 'sgm_x',
     '2h3 密钥只回打码值', JSON.stringify(json.connection))
+  check(json.localServer?.configured === true && json.localServer?.hasApiKey === true,
+    '2h5 status 报出本地层有连接配置', JSON.stringify(json.localServer))
   check(calls[0]?.overrides?.connection?.baseURL === 'http://127.0.0.1:31799',
     '2h4 作用域解析用整组连接', JSON.stringify(calls[0]?.overrides))
   check(calls[0]?.path === '/api/v1/scope', '2i 向服务端 /api/v1/scope 解析作用域', calls[0]?.path)
@@ -121,6 +123,8 @@ process.env.XDG_CONFIG_HOME = join(work, 'xdg')
   const { json } = await call(handler, { root: bare })
   check(json.found === false && json.root === null, '3a 没有 .ag-mem 时 found=false')
   check(json.gitignore === 'none', '3b gitignore 状态 none', json.gitignore)
+  check(json.localServer?.configured === false && json.localServer?.hasApiKey === false,
+    '3d 没有本地配置时报 localServer=false', JSON.stringify(json.localServer))
   check(Object.keys(json.scope.hint).length === 0, '3c 不发 project_hint', JSON.stringify(json.scope.hint))
 }
 // #endregion
@@ -265,6 +269,70 @@ process.env.XDG_CONFIG_HOME = join(work, 'xdg')
 }
 // #endregion
 
+// #region 4c. clear-connection：清理本地连接配置
+{
+  const root = join(work, 'clear-conn')
+  await mkdir(join(root, '.ag-mem'), { recursive: true })
+  await mkdir(join(root, '.git'), { recursive: true })
+  await writeFile(join(root, '.ag-mem', 'config.json'),
+    JSON.stringify({ project: { id: 'clear-proj' } }), 'utf8')
+  await writeFile(join(root, '.ag-mem', 'config.local.json'), JSON.stringify({
+    enabled: false,
+    server: { url: 'http://127.0.0.1:31799', api_key: 'sgm_clear', space: 'sp_clear' }
+  }), 'utf8')
+  await writeFile(join(root, '.ag-mem', '.gitignore'), GITIGNORE_TEXT, 'utf8')
+  const handler = createWorkspaceHandler({ cwd: work })
+
+  const before = await call(handler, { action: 'status', root })
+  check(before.json.localServer?.configured === true && before.json.localServer?.hasApiKey === true,
+    '4c1 清理前 localServer 有值', JSON.stringify(before.json.localServer))
+
+  const cleared = await call(handler, { action: 'clear-connection', root })
+  check(cleared.status === 200 && cleared.json.ok === true && cleared.json.clear?.cleared === true
+    && cleared.json.clear?.deleted === false, '4c2 清理成功且保留文件（还有行为字段）', JSON.stringify(cleared.json.clear))
+  const local = JSON.parse(await readFile(join(root, '.ag-mem', 'config.local.json'), 'utf8'))
+  check(local.server === undefined && local.enabled === false, '4c3 只删 server.*，行为字段保留', JSON.stringify(local))
+  check(cleared.json.status.localServer?.configured === false && cleared.json.status.connection === null,
+    '4c4 清理后 status 立刻反映无本地连接', JSON.stringify(cleared.json.status.localServer))
+  check(cleared.json.status.notes.length === 0, '4c5 清理后无告警', JSON.stringify(cleared.json.status.notes))
+
+  const again = await call(handler, { action: 'clear-connection', root })
+  check(again.json.ok === true && again.json.clear?.cleared === false && again.json.clear?.deleted === false,
+    '4c6 幂等：再清理无变化', JSON.stringify(again.json.clear))
+
+  // 文件里只有 server：连 config.local.json 一起删，避免留下 {}
+  const root2 = join(work, 'clear-conn-only-server')
+  await mkdir(join(root2, '.ag-mem'), { recursive: true })
+  await writeFile(join(root2, '.ag-mem', 'config.local.json'), JSON.stringify({
+    server: { url: 'http://127.0.0.1:31799', api_key: 'sgm_only' }
+  }), 'utf8')
+  await writeFile(join(root2, '.ag-mem', '.gitignore'), GITIGNORE_TEXT, 'utf8')
+  const handler2 = createWorkspaceHandler({ cwd: work })
+  const cleared2 = await call(handler2, { action: 'clear-connection', root: root2 })
+  check(cleared2.json.ok === true && cleared2.json.clear?.cleared === true && cleared2.json.clear?.deleted === true,
+    '4c7 只剩连接字段时删除空文件', JSON.stringify(cleared2.json.clear))
+  let local2Missing = false
+  try {
+    await readFile(join(root2, '.ag-mem', 'config.local.json'), 'utf8')
+  } catch {
+    local2Missing = true
+  }
+  check(local2Missing === true, '4c8 config.local.json 确实被删除')
+  const status2 = await call(handler2, { action: 'status', root: root2 })
+  check(status2.json.found === false && status2.json.localServer?.configured === false && status2.json.paths.local === null,
+    '4c9 删掉本地文件后 status 一致', JSON.stringify({ found: status2.json.found, paths: status2.json.paths, localServer: status2.json.localServer }))
+
+  // 坏 JSON 拒绝且不改文件
+  const root3 = join(work, 'clear-conn-bad-json')
+  await mkdir(join(root3, '.ag-mem'), { recursive: true })
+  await writeFile(join(root3, '.ag-mem', 'config.local.json'), '{oops', 'utf8')
+  const handler3 = createWorkspaceHandler({ cwd: work })
+  const bad = await call(handler3, { action: 'clear-connection', root: root3 })
+  check(bad.status === 400 && /不是合法 JSON/.test(bad.json.message), '4c10 坏 JSON 拒绝并给原因', JSON.stringify(bad.json))
+  check(await readFile(join(root3, '.ag-mem', 'config.local.json'), 'utf8') === '{oops', '4c11 坏 JSON 文件不被改动')
+}
+// #endregion
+
 // #region 6. write：显式写工作区配置
 {
   const root = join(work, 'writable')
@@ -341,6 +409,88 @@ process.env.XDG_CONFIG_HOME = join(work, 'xdg')
   check(bad.status === 400 && /workspace \/ mixed \/ full/.test(bad.json.message), '6o 非法枚举拒绝', JSON.stringify(bad.json.message))
   const badSkills = await call(handler, { action: 'write', root, target: 'config', values: { 'skills.limit': 99 } })
   check(badSkills.status === 400 && /1–10/.test(badSkills.json.message), '6p 技能限额越界拒绝', JSON.stringify(badSkills.json.message))
+}
+// #endregion
+
+// #region 6a. write target=auto：行为字段跨层更新/清空（修复 local 覆盖导致无法清空）
+{
+  const root = join(work, 'auto-writable')
+  await mkdir(root, { recursive: true })
+  const handler = createWorkspaceHandler({ cwd: work })
+  await call(handler, { action: 'init', root })
+  await call(handler, { action: 'write', root, target: 'config', values: { 'project.id': 'proj-auto' } })
+  await call(handler, { action: 'write', root, target: 'local', values: { 'machine.id': 'local-machine' } })
+
+  // 改一个只在 local 层存在的字段：通过 auto 更新 local，立刻生效。
+  const setViaAuto = await call(handler, {
+    action: 'write', root, target: 'auto', values: { 'machine.id': 'updated-machine' }
+  })
+  check(setViaAuto.json.ok === true && setViaAuto.json.write.target === 'auto'
+    && setViaAuto.json.write.wrote.includes('machine.id'), '6a1 auto 更新已存在的私有层覆盖',
+  JSON.stringify(setViaAuto.json.write))
+  let localRaw = JSON.parse(await readFile(join(root, '.ag-mem', 'config.local.json'), 'utf8'))
+  let configRaw = JSON.parse(await readFile(join(root, '.ag-mem', 'config.json'), 'utf8'))
+  check(localRaw.machine?.id === 'updated-machine' && configRaw.machine?.id === undefined,
+    '6a2 只更新已有 local 层，不往 config 新建该键',
+    JSON.stringify({ local: localRaw.machine, config: configRaw.machine }))
+  check(setViaAuto.json.status.values.machineId === 'updated-machine', '6a3 status 立即反映新值',
+    JSON.stringify(setViaAuto.json.status.values.machineId))
+
+  // 清空（空字符串）→ 两层都删除，避免 local 旧值把字段顶回来。
+  const cleared = await call(handler, {
+    action: 'write', root, target: 'auto', values: { 'machine.id': '' }
+  })
+  check(cleared.json.ok === true && cleared.json.write.removed.includes('machine.id'),
+    '6a4 空字符串清空生效', JSON.stringify(cleared.json.write))
+  localRaw = JSON.parse(await readFile(join(root, '.ag-mem', 'config.local.json'), 'utf8'))
+  configRaw = JSON.parse(await readFile(join(root, '.ag-mem', 'config.json'), 'utf8'))
+  check(localRaw.machine === undefined && configRaw.machine === undefined,
+    '6a5 清空会删除两层里的 machine.id',
+    JSON.stringify({ local: localRaw.machine, config: configRaw.machine }))
+  check(cleared.json.status.values.machineId === undefined,
+    '6a6 清空后有效值不再出现（回退全局/主机名）', JSON.stringify(cleared.json.status.values.machineId))
+
+  // unset 同样跨层删除。
+  await call(handler, { action: 'write', root, target: 'local', values: { 'machine.id': 'local-again' } })
+  const unset = await call(handler, {
+    action: 'write', root, target: 'auto', values: {}, unset: ['machine.id']
+  })
+  check(unset.json.ok === true && unset.json.write.removed.includes('machine.id'),
+    '6a7 auto unset 跨层删除', JSON.stringify(unset.json.write))
+  const localAfterUnset = JSON.parse(await readFile(join(root, '.ag-mem', 'config.local.json'), 'utf8'))
+  check(localAfterUnset.machine === undefined, '6a8 auto unset 删除 local 覆盖', JSON.stringify(localAfterUnset))
+
+  // 两层都有同一个键：一起更新，避免下层留旧值。
+  await call(handler, { action: 'write', root, target: 'config', values: { 'project.id': 'both-proj' } })
+  await call(handler, { action: 'write', root, target: 'local', values: { 'project.id': 'both-local' } })
+  const both = await call(handler, {
+    action: 'write', root, target: 'auto', values: { 'project.id': 'both-new' }
+  })
+  check(both.json.ok === true, '6a9 两层同键 auto 写入成功', JSON.stringify(both.json.write))
+  const configBoth = JSON.parse(await readFile(join(root, '.ag-mem', 'config.json'), 'utf8'))
+  const localBoth = JSON.parse(await readFile(join(root, '.ag-mem', 'config.local.json'), 'utf8'))
+  check(configBoth.project?.id === 'both-new' && localBoth.project?.id === 'both-new',
+    '6a10 两层同键一起更新',
+    JSON.stringify({ config: configBoth.project?.id, local: localBoth.project?.id }))
+
+  // 不存在的键默认写 config.json。
+  const fresh = await call(handler, {
+    action: 'write', root, target: 'auto', values: { 'recall.query_prompt': '{title}' }
+  })
+  const configFresh = JSON.parse(await readFile(join(root, '.ag-mem', 'config.json'), 'utf8'))
+  check(fresh.json.ok === true && configFresh.recall?.query_prompt === '{title}',
+    '6a11 不存在的键默认写 config.json', JSON.stringify(configFresh.recall))
+
+  // auto 不接受连接字段；没初始化时同样拒绝。
+  const badAuto = await call(handler, {
+    action: 'write', root, target: 'auto', values: { 'server.url': 'http://127.0.0.1:1' }
+  })
+  check(badAuto.status === 400, '6a12 auto 拒绝连接字段', JSON.stringify(badAuto.json.message))
+  const bareRoot = join(work, 'auto-bare')
+  await mkdir(bareRoot, { recursive: true })
+  const bare = await call(handler, { action: 'write', root: bareRoot, target: 'auto', values: { 'machine.id': 'x' } })
+  check(bare.status === 400 && /还没有 \.ag-mem/.test(bare.json.message), '6a13 没初始化时 auto 拒绝',
+    JSON.stringify(bare.json.message))
 }
 // #endregion
 
