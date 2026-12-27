@@ -1,6 +1,6 @@
 {
   "name": "@dongasai/dsh-sg-mem-client",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "description": "简单记忆（sg-mem）的 DSH 客户端：12 个记忆工具 + 3 个技能工具 + 通用 ask（服务端决策）+ 会话开始独立注入（记忆/人物画像/技能摘要）+ 对话自动捕获 + 工作区配置面板 + 会话召回信息视图。",
   "meta": {
@@ -58,6 +58,6 @@
     "registry": "https://registry.npmjs.org/"
   },
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": ">=0.3.0-rc.2 <0.5.0-0"
   }
 }

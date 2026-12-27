@@ -555,6 +555,27 @@ process.env.XDG_CONFIG_HOME = join(work, 'xdg')
   const empty = await call(noCtx, { action: 'workspaces' })
   check(empty.json.ok === true && empty.json.workspaces.length === 0 && typeof empty.json.note === 'string',
     '7c 没有注册表时给空列表 + 提示', JSON.stringify(empty.json))
+
+  // DSH 0.4.0 起 Workspace 不再带 path；主目录改从默认 environment 读，旧版的 path 仍优先。
+  const newerRegistry = {
+    list: () => [
+      { id: 'ws3', defaultEnvironmentId: 'env3', title: 'env3' },
+      { workspaceId: 'ws4', defaultEnvironmentId: 'env4', title: 'env4' },
+      { id: 'ws5', path: '/legacy/ws5', title: 'legacy' }
+    ],
+    environments: {
+      mainDirectory: (id) => ({ env3: '/env/3', env4: '/env/4' }[id])
+    }
+  }
+  const newerHandler = createWorkspaceHandler({ cwd: work, ctx: { get: (name) => (name === 'workspaceRegistry' ? newerRegistry : undefined) } })
+  const newer = await call(newerHandler, { action: 'workspaces' })
+  check(newer.json.ok === true && newer.json.workspaces.length === 3, '7d 新 API 仍列出全部工作区', JSON.stringify(newer.json))
+  check(newer.json.workspaces[0].id === 'ws3' && newer.json.workspaces[1].id === 'ws4',
+    '7e 新 API 的 id / workspaceId 兼容', JSON.stringify(newer.json))
+  check(newer.json.workspaces[0].path === '/env/3' && newer.json.workspaces[1].path === '/env/4',
+    '7f 没有 path 时从默认 environment 的主目录取路径', JSON.stringify(newer.json))
+  check(newer.json.workspaces[2].path === '/legacy/ws5',
+    '7g 旧版 Workspace 的 path 仍然优先', JSON.stringify(newer.json))
 }
 // #endregion
 
